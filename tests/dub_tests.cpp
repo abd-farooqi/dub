@@ -2031,6 +2031,106 @@ private slots:
         QVERIFY(probed.hasAudio);
     }
 
+    void beatDropDetectionStrobeMultiplierAndFillAudio() {
+        // 1. Synthesize realistic vocal-only intro (0..3.0s, 650Hz) + heavy 120 BPM bass drop (3.0..9.5s, 85Hz kicks every 0.50s).
+        const int sr = 4000;
+        const int totalSamples = sr * 10;
+        QByteArray pcm(totalSamples * 2, 0);
+        auto *samples = reinterpret_cast<qint16 *>(pcm.data());
+
+        // Vocal syllables during 0.0..2.8s (high-frequency only, no bass)
+        for (int i = 0; i < static_cast<int>(2.8 * sr); ++i) {
+            const double t = static_cast<double>(i) / sr;
+            const double env = 0.28 * (0.5 + 0.5 * std::sin(2.0 * M_PI * 3.5 * t));
+            samples[i] = static_cast<qint16>(16000.0 * env * std::sin(2.0 * M_PI * 650.0 * t));
+        }
+        // 120 BPM bass kicks starting cleanly at 3.00s (period = 0.50s)
+        for (double bt = 3.0; bt <= 9.5; bt += 0.5) {
+            const int start = static_cast<int>(std::lround(bt * sr));
+            for (int k = 0; k < 480 && start + k < totalSamples; ++k) {
+                const double env = std::exp(-static_cast<double>(k) / 140.0);
+                const double kick = 27000.0 * env * std::sin(2.0 * M_PI * 85.0 * k / sr);
+                const int mixed = std::clamp(static_cast<int>(samples[start + k]) + static_cast<int>(kick), -32767, 32767);
+                samples[start + k] = static_cast<qint16>(mixed);
+            }
+        }
+
+        const double dropSec = Backend::detectBeatDropFromPcm(pcm, sr, 15.0);
+        QVERIFY2(std::abs(dropSec - 3.0) < 0.12,
+                 qPrintable(QString("Expected bass drop ~3.0s, got %1s").arg(dropSec)));
+
+        const int bpm = Backend::estimateBpmFromPcm(pcm, sr, 15.0);
+        QVERIFY2(bpm >= 116 && bpm <= 124,
+                 qPrintable(QString("Expected ~120 BPM (not 60 BPM), got %1").arg(bpm)));
+
+        const QList<double> beats = Backend::detectBeatsFromPcm(pcm, sr, 0.28, 15.0);
+        QVERIFY2(beats.size() >= 10, qPrintable(QString("Expected >= 10 post-drop beats, got %1").arg(beats.size())));
+        QVERIFY2(std::abs(beats.first() - 3.0) < 0.12,
+                 qPrintable(QString("Expected first beat ~3.0s, got %1s").arg(beats.first())));
+        QVERIFY2(std::abs((beats.at(1) - beats.at(0)) - 0.50) < 0.04,
+                 qPrintable(QString("Expected 0.50s beat grid, got %1s").arg(beats.at(1) - beats.at(0))));
+
+        // 2. Real FFmpeg end-to-end: auto Hook+Drop, Strobe 0.2x (0.10s), Fill Song, crisp 4:5 single-pass crop!
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString p1 = dir.filePath("hook.png");
+        const QString p2 = dir.filePath("drop1.jpg");
+        const QString p3 = dir.filePath("drop2.jpg");
+        const QString dropWav = dir.filePath("drop_120bpm.wav");
+
+        auto runFf = [&](const QStringList &a) {
+            QProcess p;
+            p.start(ffmpeg, a);
+            return p.waitForFinished(15000) && p.exitCode() == 0;
+        };
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#111111:s=1024x1024:d=0.1", "-vframes", "1", p1}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#2a9d8f:s=1200x675:d=0.1", "-vframes", "1", p2}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#e76f51:s=600x900:d=0.1", "-vframes", "1", p3}));
+        // Convert our synthetic PCM into a real WAV file for Backend::syncClipsToBeatsSync
+        {
+            QFile rawFile(dir.filePath("raw.s16"));
+            QVERIFY(rawFile.open(QIODevice::WriteOnly));
+            rawFile.write(pcm);
+            rawFile.close();
+            QVERIFY(runFf({"-v", "error", "-y", "-f", "s16le", "-ar", "4000", "-ac", "1",
+                           "-i", rawFile.fileName(), "-ar", "44100", "-ac", "2", dropWav}));
+        }
+
+        Backend backend;
+        QVERIFY(backend.setMediaPaths({p1, p2, p3}));
+        QVERIFY(backend.setAudioPath(dropWav));
+        backend.setAspectRatio("4:5");
+        backend.setBeatMultiplier(0.2); // Strobe (~0.10s)
+        QCOMPARE(backend.beatMultiplier(), 0.2);
+
+        QString err;
+        QVERIFY2(backend.syncClipsToBeatsSync(&err), qPrintable(err));
+        QVERIFY2(backend.hookEnabled(), "Sync Beats should auto-enable Hook mode when a clear bass drop is found");
+        QVERIFY(std::abs(backend.beatDropSec() - 3.0) < 0.15);
+        QVERIFY(backend.estimatedBpm() >= 116 && backend.estimatedBpm() <= 124);
+        QVERIFY(std::abs(backend.clips().at(1).toMap().value("duration").toDouble() - 0.10) < 0.02);
+
+        // Fill Song should loop drop photos to cover the full 10s track while keeping Hook #0 locked!
+        backend.fillClipsToAudio();
+        QVERIFY2(backend.clipCount() > 50, qPrintable(QString("Expected >50 strobe clips, got %1").arg(backend.clipCount())));
+        QVERIFY(std::abs(backend.effectiveDuration() - 10.0) < 0.25);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - backend.beatDropSec()) < 0.02);
+
+        // Verify ExportOptions generates direct 4:5 canvas (1024x1280 from 1024x1024) without redundant crop or slow strobe zoompan!
+        const QString outStrobe = dir.filePath("strobe_4x5.mp4");
+        backend.setPhotoMotion("zoom_punch");
+        QVERIFY2(backend.exportToSync(outStrobe, &err), qPrintable(err));
+        const MediaProbe pr = Backend::probeFile(ffprobe, outStrobe);
+        QVERIFY(pr.ok && pr.hasVideo && pr.hasAudio);
+        QCOMPARE(pr.width, 1024);
+        QCOMPARE(pr.height, 1280);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);

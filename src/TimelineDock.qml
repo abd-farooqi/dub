@@ -218,8 +218,8 @@ Rectangle {
 
                 MiniActionBtn {
                     text: "−0.1s"
-                    enabled: !backend.exporting && root.effectiveClipObj !== null && root.effectiveClipObj.isImage && Number(root.effectiveClipObj.duration) > 0.20
-                    onClicked: backend.setClipDuration(root.effectiveClipIndex, Math.max(0.15, Number(root.effectiveClipObj.duration) - 0.1))
+                    enabled: !backend.exporting && root.effectiveClipObj !== null && root.effectiveClipObj.isImage && Number(root.effectiveClipObj.duration) > 0.09
+                    onClicked: backend.setClipDuration(root.effectiveClipIndex, Math.max(0.08, Number(root.effectiveClipObj.duration) - 0.1))
                     ToolTip.visible: hovered; ToolTip.text: qsTr("Shorten selected photo by 0.1s")
                 }
 
@@ -234,7 +234,7 @@ Rectangle {
                     text: qsTr("End at Playhead")
                     accent: true
                     enabled: !backend.exporting && root.effectiveClipObj !== null && root.effectiveClipObj.isImage &&
-                             root.playheadSec > Number(root.effectiveClipObj.startSec) + 0.16
+                             root.playheadSec > Number(root.effectiveClipObj.startSec) + 0.09
                     onClicked: backend.setClipEndAtTime(root.effectiveClipIndex, root.playheadSec)
                     ToolTip.visible: hovered; ToolTip.text: qsTr("Snap this photo's cut to the current playhead")
                 }
@@ -668,7 +668,7 @@ Rectangle {
                                         id: clipBlock
                                         property bool isHook: backend.hookEnabled && index === 0
                                         property real cStart: Number(modelData.startSec) || 0.0
-                                        property real cDur: Math.max(0.15, Number(modelData.duration) || 0.5)
+                                        property real cDur: Math.max(0.08, Number(modelData.duration) || 0.5)
                                         property bool isAtPlayhead: index === root.activeClipAtPlayhead()
                                         property bool isSelected: index === root.effectiveClipIndex
 
@@ -853,14 +853,14 @@ Rectangle {
                                                         if (Math.abs(stepDelta) >= 0.02) {
                                                             backend.rollClipBoundary(index, stepDelta)
                                                             appliedRollDelta += stepDelta
-                                                            var curEnd = startClipStart + Math.max(0.15, startDur + appliedRollDelta)
+                                                            var curEnd = startClipStart + Math.max(0.08, startDur + appliedRollDelta)
                                                             root.edgeDragSec = curEnd
                                                             root.edgeDragLabel = "#" + (index + 1) + " ↔ #" + (index + 2) + " · " + curEnd.toFixed(2) + "s"
                                                         }
                                                     } else {
-                                                        var rawEnd = startClipStart + Math.max(0.15, startDur + deltaSec)
+                                                        var rawEnd = startClipStart + Math.max(0.08, startDur + deltaSec)
                                                         var snappedEnd = root.snapToNearestBeat(rawEnd)
-                                                        var nextDur = Math.max(0.15, Math.min(30.0, Math.round((snappedEnd - startClipStart) * 20.0) / 20.0))
+                                                        var nextDur = Math.max(0.08, Math.min(30.0, Math.round((snappedEnd - startClipStart) * 20.0) / 20.0))
                                                         backend.setClipDuration(index, nextDur)
                                                         root.edgeDragSec = startClipStart + nextDur
                                                         root.edgeDragLabel = "#" + (index + 1) + " · " + nextDur.toFixed(2) + "s (" + root.edgeDragSec.toFixed(2) + "s)"

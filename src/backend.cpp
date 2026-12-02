@@ -318,6 +318,46 @@ bool hasCustomColorAdjustments(const ExportOptions &opts) {
            !opts.lutPath.trimmed().isEmpty();
 }
 
+void resolvePhotoCanvasSize(const ExportOptions &opts, int *outW, int *outH) {
+    int baseW = makeEven(opts.videoWidth > 0 ? opts.videoWidth : 1280);
+    int baseH = makeEven(opts.videoHeight > 0 ? opts.videoHeight : 720);
+    Backend::computePhotoCanvasSize(baseW, baseH, &baseW, &baseH);
+
+    double arNum = 0.0, arDen = 0.0;
+    if (opts.reframeMode != "blur" && parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
+        const double targetAR = arNum / arDen;
+        const double curAR = static_cast<double>(baseW) / static_cast<double>(baseH);
+        if (std::abs(curAR - targetAR) > 0.015) {
+            const int maxSide = std::max(baseW, baseH);
+            if (targetAR < 1.0) {
+                int h = std::clamp(makeEven(std::max(maxSide, static_cast<int>(std::lround(baseW / targetAR)))), 720, 1920);
+                int w = makeEven(static_cast<int>(std::lround(h * targetAR)));
+                if (w > 1080) {
+                    w = 1080;
+                    h = makeEven(static_cast<int>(std::lround(1080.0 / targetAR)));
+                }
+                baseW = w;
+                baseH = h;
+            } else if (targetAR > 1.0) {
+                int w = std::clamp(makeEven(std::max(maxSide, static_cast<int>(std::lround(baseH * targetAR)))), 1280, 1920);
+                int h = makeEven(static_cast<int>(std::lround(w / targetAR)));
+                if (h > 1080) {
+                    h = 1080;
+                    w = makeEven(static_cast<int>(std::lround(1080.0 * targetAR)));
+                }
+                baseW = w;
+                baseH = h;
+            } else {
+                const int side = std::clamp(makeEven(maxSide), 720, 1080);
+                baseW = side;
+                baseH = side;
+            }
+        }
+    }
+    if (outW) *outW = makeEven(baseW);
+    if (outH) *outH = makeEven(baseH);
+}
+
 void computeWorkingFrameSize(const ExportOptions &opts, int *outW, int *outH) {
     const int rot = ((opts.rotateDegrees % 360) + 360) % 360;
     int w = (rot == 90 || rot == 270) ? opts.videoHeight : opts.videoWidth;
@@ -328,7 +368,13 @@ void computeWorkingFrameSize(const ExportOptions &opts, int *outW, int *outH) {
     }
 
     double arNum = 0.0, arDen = 0.0;
-    if (parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
+    const bool photoDirectAspect = anyClipIsImage(opts) && opts.reframeMode != "blur" &&
+                                   parseAspectRatio(opts.aspectRatio, &arNum, &arDen);
+    if (photoDirectAspect) {
+        resolvePhotoCanvasSize(opts, &w, &h);
+        if (rot == 90 || rot == 270)
+            std::swap(w, h);
+    } else if (parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
         const double targetAR = arNum / arDen;
         const double srcAR = static_cast<double>(w) / static_cast<double>(h);
         if (opts.reframeMode == "blur") {
@@ -586,18 +632,33 @@ void appendSfxMixGraph(QStringList &fcParts, const QList<ResolvedSfxEvent> &even
                    .arg(outLabel);
 }
 
+bool photoClipUsesZoompan(const QString &photoMotion, double dur, bool isHookShot) {
+    const QString mot = photoMotion.trimmed();
+    if (mot.isEmpty() || mot == "none")
+        return false;
+    // Ultra-fast strobe/quarter-beat photos (<= 0.18s) stay crisp and fast without zoompan overhead.
+    if (!isHookShot && dur <= 0.18)
+        return false;
+    return true;
+}
+
 QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH,
                              const QString &photoMotion, const QString &outLabel,
-                             bool isHookShot = false) {
-    const QString scaleCrop = QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
-                                      "crop=%2:%3,setsar=1")
-                                  .arg(clipIndex).arg(targetW).arg(targetH);
+                             bool isHookShot = false, double reframeOffset = 0.0) {
+    const double off = std::clamp(reframeOffset, -1.0, 1.0);
+    const double xFrac = (off + 1.0) * 0.5;
+    // Upper-third vertical bias (0.25 at neutral offset) keeps heads/faces framed when cropping mixed photos.
+    const double yFrac = (off >= 0.0) ? (0.25 + 0.75 * off) : (0.25 * (1.0 + off));
+    const QString scaleCrop = QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase:flags=lanczos,"
+                                      "crop=%2:%3:(iw-ow)*%4:(ih-oh)*%5,setsar=1")
+                                  .arg(clipIndex).arg(targetW).arg(targetH)
+                                  .arg(xFrac, 0, 'f', 3).arg(yFrac, 0, 'f', 3);
     const QString mot = photoMotion.trimmed();
-    if (mot.isEmpty() || mot == "none") {
+    if (!photoClipUsesZoompan(mot, dur, isHookShot)) {
         return QString("%1,fps=30,settb=AVTB,format=yuv420p%2").arg(scaleCrop, outLabel);
     }
 
-    const int frames = std::max(2, static_cast<int>(std::lround(std::max(0.15, dur) * 30.0)));
+    const int frames = std::max(2, static_cast<int>(std::lround(std::max(0.08, dur) * 30.0)));
     const int denom = std::max(1, frames - 1);
     // Smoothstep cubic easing p*p*(3-2*p) gives organic ease-in/out on still photos.
     const QString prog = QString("min(on/%1,1)").arg(denom);
@@ -635,7 +696,6 @@ QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH
 
 void appendClipInputs(QStringList &args, const ExportOptions &opts, int *nextInputIdx) {
     const QStringList paths = opts.clipPaths.isEmpty() ? QStringList{opts.videoPath} : opts.clipPaths;
-    const bool useZoompan = (!opts.photoMotion.isEmpty() && opts.photoMotion != "none");
     for (int i = 0; i < paths.size(); ++i) {
         const QString &cp = paths.at(i);
         const bool isImg = (i < opts.clipIsImage.size())
@@ -644,6 +704,7 @@ void appendClipInputs(QStringList &args, const ExportOptions &opts, int *nextInp
         const double dur = (i < opts.clipDurations.size() && opts.clipDurations.at(i) > 0.05)
             ? opts.clipDurations.at(i)
             : (opts.videoDuration > 0.05 ? opts.videoDuration : 1.5);
+        const bool useZoompan = photoClipUsesZoompan(opts.photoMotion, dur, opts.hookEnabled && i == 0);
         if (isImg && !useZoompan) {
             args << "-loop" << "1" << "-framerate" << "30"
                  << "-t" << QString::number(dur, 'f', 3) << "-i" << cp;
@@ -666,7 +727,7 @@ QStringList buildMultiClipPreamble(const ExportOptions &opts, bool includeAudio,
     int targetW = makeEven(opts.videoWidth > 0 ? opts.videoWidth : 1280);
     int targetH = makeEven(opts.videoHeight > 0 ? opts.videoHeight : 720);
     if (hasPhoto)
-        Backend::computePhotoCanvasSize(targetW, targetH, &targetW, &targetH);
+        resolvePhotoCanvasSize(opts, &targetW, &targetH);
 
     const QString xfadeName = Backend::xfadeNameForTransition(opts.clipTransition);
     const bool useXfade = (n >= 2 && !xfadeName.isEmpty());
@@ -687,9 +748,9 @@ QStringList buildMultiClipPreamble(const ExportOptions &opts, bool includeAudio,
 
         if (isImg) {
             segs << buildPhotoClipFilter(i, dur, targetW, targetH, opts.photoMotion, cv,
-                                         opts.hookEnabled && i == 0);
+                                         opts.hookEnabled && i == 0, opts.reframeOffset);
         } else if (hasPhoto) {
-            segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
+            segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase:flags=lanczos,"
                             "crop=%2:%3,setsar=1,fps=30,settb=AVTB,format=yuv420p%4")
                         .arg(i).arg(targetW).arg(targetH).arg(cv);
         } else {
@@ -1303,15 +1364,16 @@ Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *paren
             return;
         }
         const QByteArray rawPcm = m_beatProcess.readAllStandardOutput();
-        const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
+        const double dropSec = detectBeatDropFromPcm(rawPcm, 4000, 60.0);
         const int bpm = estimateBpmFromPcm(rawPcm, 4000, 60.0);
+        const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
         if (beats.isEmpty()) {
             m_statusText = tr("No clear beats detected — try a tempo preset.");
             emit beatsChanged();
             emit stateChanged();
             return;
         }
-        applyDetectedBeats(beats, bpm);
+        applyDetectedBeats(beats, bpm, dropSec);
     });
 
     connect(&m_beatProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -2369,56 +2431,264 @@ QList<double> Backend::computeTransitionTimestamps(const ExportOptions &opts) {
     return cuts;
 }
 
-QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
-                                          double minIntervalSec, double maxDurationSec) {
-    QList<double> beats;
+namespace {
+
+struct PcmBeatAnalysis {
+    int hop = 1;
+    double framesPerSec = 100.0;
+    QVector<double> fullRms;
+    QVector<double> bassRms;
+    QVector<double> activeRms;
+    QVector<double> flux;
+    double maxFull = 0.0;
+    double maxBass = 0.0;
+    double maxActive = 0.0;
+    bool usingBass = false;
+};
+
+PcmBeatAnalysis analyzePcmForBeats(const QByteArray &pcm16, int sampleRate, double maxDurationSec) {
+    PcmBeatAnalysis out;
     const int totalSamples = pcm16.size() / 2;
     if (totalSamples <= 0 || sampleRate <= 0)
-        return beats;
+        return out;
 
-    const int hop = std::max(1, sampleRate / 50); // 20ms analysis frames
+    out.hop = std::max(1, sampleRate / 100); // 10ms resolution (100 Hz)
+    out.framesPerSec = static_cast<double>(sampleRate) / static_cast<double>(out.hop);
     const int maxSamples = (maxDurationSec > 0.1)
         ? std::min(totalSamples, static_cast<int>(std::llround(maxDurationSec * sampleRate)))
         : totalSamples;
-    const int frameCount = maxSamples / hop;
+    const int frameCount = maxSamples / out.hop;
     if (frameCount < 4)
-        return beats;
+        return out;
 
-    QVector<double> energy(frameCount, 0.0);
+    out.fullRms.resize(frameCount);
+    out.bassRms.resize(frameCount);
+
+    // 2-pole lowpass at 170 Hz isolates bass kicks/drums from vocals and melody.
+    const double rc = 1.0 / (2.0 * M_PI * 170.0);
+    const double dt = 1.0 / static_cast<double>(sampleRate);
+    const double alpha = dt / (rc + dt);
+    double lp1 = 0.0;
+    double lp2 = 0.0;
+
     const char *data = pcm16.constData();
-    double globalMaxE = 0.0;
     for (int f = 0; f < frameCount; ++f) {
-        double sumSq = 0.0;
-        const int base = f * hop;
-        for (int s = 0; s < hop; ++s) {
+        double sumFull = 0.0;
+        double sumBass = 0.0;
+        const int base = f * out.hop;
+        for (int s = 0; s < out.hop; ++s) {
             qint16 sample = 0;
             std::memcpy(&sample, data + (base + s) * 2, sizeof(qint16));
             const double v = static_cast<double>(sample) / 32768.0;
-            sumSq += v * v;
+            lp1 += alpha * (v - lp1);
+            lp2 += alpha * (lp1 - lp2);
+            sumFull += v * v;
+            sumBass += lp2 * lp2;
         }
-        const double rms = std::sqrt(sumSq / hop);
-        energy[f] = rms;
-        if (rms > globalMaxE)
-            globalMaxE = rms;
+        const double rf = std::sqrt(sumFull / out.hop);
+        const double rb = std::sqrt(sumBass / out.hop);
+        out.fullRms[f] = rf;
+        out.bassRms[f] = rb;
+        if (rf > out.maxFull) out.maxFull = rf;
+        if (rb > out.maxBass) out.maxBass = rb;
     }
 
-    if (globalMaxE < 1e-4)
+    if (out.maxFull < 1e-4)
+        return out;
+
+    out.usingBass = (out.maxBass > 0.10 * out.maxFull && out.maxBass > 1e-4);
+    out.activeRms = out.usingBass ? out.bassRms : out.fullRms;
+    out.maxActive = out.usingBass ? out.maxBass : out.maxFull;
+
+    out.flux.resize(frameCount);
+    out.flux[0] = out.activeRms[0];
+    for (int f = 1; f < frameCount; ++f)
+        out.flux[f] = std::max(0.0, out.activeRms[f] - out.activeRms[f - 1]);
+
+    return out;
+}
+
+} // namespace
+
+double Backend::detectBeatDropFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec) {
+    const PcmBeatAnalysis a = analyzePcmForBeats(pcm16, sampleRate, maxDurationSec);
+    const int frameCount = a.activeRms.size();
+    if (frameCount < 180 || a.maxActive < 1e-4)
+        return 0.0;
+
+    const QVector<double> &rms = a.activeRms;
+    const double maxVal = a.maxActive;
+
+    QVector<double> pref(frameCount + 1, 0.0);
+    for (int f = 0; f < frameCount; ++f)
+        pref[f + 1] = pref[f] + rms[f];
+
+    const int win = std::max(1, static_cast<int>(std::lround(0.80 * a.framesPerSec)));
+    const int scanEnd = std::min(frameCount - win, static_cast<int>(std::lround(10.0 * a.framesPerSec)));
+    if (scanEnd <= win)
+        return 0.0;
+
+    // Normalize against peak 0.80s window energy (invariant to sustained bass vs punchy staccato kicks).
+    double maxWinMean = 0.0;
+    for (int f = 0; f + win <= frameCount; ++f) {
+        const double m = (pref[f + win] - pref[f]) / win;
+        if (m > maxWinMean)
+            maxWinMean = m;
+    }
+    if (maxWinMean < 1e-4)
+        return 0.0;
+
+    int bestFrame = -1;
+    double bestScore = 0.0;
+    for (int f = win; f < scanEnd; ++f) {
+        const double before = (pref[f] - pref[f - win]) / win;
+        const double after = (pref[f + win] - pref[f]) / win;
+        const double ratio = after / (before + 1e-4);
+        if (before < 0.35 * maxWinMean && after > 0.45 * maxWinMean && ratio >= 2.2) {
+            const double score = (after - before) * std::min(ratio, 10.0);
+            if (score > bestScore) {
+                bestScore = score;
+                bestFrame = f;
+            }
+        }
+    }
+
+    if (bestFrame < 0)
+        return 0.0;
+
+    // Refine to exact rising edge of the first bass impact at the drop.
+    const int rStart = std::max(0, bestFrame - static_cast<int>(std::lround(0.35 * a.framesPerSec)));
+    const int rEnd = std::min(frameCount - 1, bestFrame + static_cast<int>(std::lround(0.50 * a.framesPerSec)));
+    for (int k = rStart; k <= rEnd; ++k) {
+        if (rms[k] >= 0.32 * maxVal)
+            return static_cast<double>(k) / a.framesPerSec;
+    }
+    return static_cast<double>(bestFrame) / a.framesPerSec;
+}
+
+int Backend::estimateBpmFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec) {
+    const PcmBeatAnalysis a = analyzePcmForBeats(pcm16, sampleRate, maxDurationSec);
+    const int frameCount = a.flux.size();
+    if (frameCount < 30 || a.maxActive < 1e-4)
+        return 0;
+
+    const double dropSec = detectBeatDropFromPcm(pcm16, sampleRate, maxDurationSec);
+    int startFrame = (dropSec >= 0.8)
+        ? std::max(0, static_cast<int>(std::lround((dropSec - 0.15) * a.framesPerSec)))
+        : 0;
+    if (frameCount - startFrame < 120)
+        startFrame = 0;
+
+    int bestBpm = 0;
+    double bestScore = 0.0;
+    for (int bpm = 72; bpm <= 175; ++bpm) {
+        const double lagF = (60.0 / static_cast<double>(bpm)) * a.framesPerSec;
+        const int lag0 = static_cast<int>(std::floor(lagF));
+        const double frac = lagF - static_cast<double>(lag0);
+        if (lag0 < 1 || startFrame + lag0 + 1 >= frameCount)
+            continue;
+
+        double ac = 0.0;
+        const int firstI = startFrame + lag0 + 1;
+        for (int i = firstI; i < frameCount; ++i) {
+            const double prev = a.flux[i - lag0] * (1.0 - frac) + a.flux[i - lag0 - 1] * frac;
+            ac += a.flux[i] * prev;
+        }
+        ac /= static_cast<double>(std::max(1, frameCount - firstI));
+
+        // Perceptual tempo prior centered at 118 BPM prevents half/double-tempo octave errors.
+        const double octDiff = std::log2(static_cast<double>(bpm) / 118.0);
+        const double prior = std::exp(-0.5 * (octDiff / 0.55) * (octDiff / 0.55));
+        const double score = ac * prior;
+        if (score > bestScore) {
+            bestScore = score;
+            bestBpm = bpm;
+        }
+    }
+    return bestScore > 1e-7 ? bestBpm : 0;
+}
+
+QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
+                                          double minIntervalSec, double maxDurationSec) {
+    QList<double> beats;
+    const PcmBeatAnalysis a = analyzePcmForBeats(pcm16, sampleRate, maxDurationSec);
+    const int frameCount = a.flux.size();
+    if (frameCount < 4 || a.maxActive < 1e-4)
         return beats;
 
-    QVector<double> onset(frameCount, 0.0);
-    onset[0] = energy[0];
-    for (int f = 1; f < frameCount; ++f)
-        onset[f] = std::max(0.0, energy[f] - energy[f - 1]);
+    const double totalDur = static_cast<double>(frameCount) / a.framesPerSec;
+    const double dropSec = detectBeatDropFromPcm(pcm16, sampleRate, maxDurationSec);
+    const int bpm = estimateBpmFromPcm(pcm16, sampleRate, maxDurationSec);
 
-    const int winHalf = 20; // +-0.40s adaptive local window
+    if (bpm >= 72 && bpm <= 175) {
+        const double period = 60.0 / static_cast<double>(bpm);
+        const double searchStart = (dropSec >= 0.8) ? std::max(0.0, dropSec - 0.10) : 0.0;
+
+        double bestPhi = 0.0;
+        double bestPhaseScore = -1.0;
+        for (double phi = 0.0; phi < period; phi += 0.005) {
+            double t = phi;
+            while (t < searchStart)
+                t += period;
+            double sc = 0.0;
+            while (t < totalDur) {
+                const int f = static_cast<int>(std::lround(t * a.framesPerSec));
+                double localMax = 0.0;
+                for (int df = -1; df <= 1; ++df) {
+                    const int idx = f + df;
+                    if (idx >= 0 && idx < frameCount && a.flux[idx] > localMax)
+                        localMax = a.flux[idx];
+                }
+                sc += localMax;
+                t += period;
+            }
+            if (sc > bestPhaseScore) {
+                bestPhaseScore = sc;
+                bestPhi = phi;
+            }
+        }
+
+        // Locate active signal range so we never emit phantom beats in leading or trailing silence.
+        int firstActive = 0;
+        while (firstActive < frameCount && a.activeRms[firstActive] < 0.12 * a.maxActive)
+            ++firstActive;
+        int lastActive = frameCount - 1;
+        while (lastActive > firstActive && a.activeRms[lastActive] < 0.12 * a.maxActive)
+            --lastActive;
+        const double firstActiveSec = static_cast<double>(firstActive) / a.framesPerSec;
+        const double lastActiveSec = static_cast<double>(lastActive) / a.framesPerSec;
+
+        double gridStart = bestPhi;
+        if (dropSec >= 0.8) {
+            const double snappedDrop = bestPhi + std::round((dropSec - bestPhi) / period) * period;
+            gridStart = std::max(0.0, snappedDrop);
+        } else {
+            while (gridStart < firstActiveSec - 0.06)
+                gridStart += period;
+        }
+
+        const double step = (period >= minIntervalSec * 0.85) ? period : period * std::ceil(minIntervalSec / period);
+        const double gridEnd = std::min(totalDur, lastActiveSec + 0.12 * period);
+        for (double t = gridStart; t <= gridEnd + 1e-6; t += step) {
+            if (t >= 0.0)
+                beats.append(std::round(t * 1000.0) / 1000.0);
+        }
+        if (beats.size() >= 2)
+            return beats;
+        beats.clear();
+    }
+
+    // Fallback adaptive onset peak picker for non-periodic percussive audio.
+    const int winHalf = 40; // +-0.40s adaptive local window at 100 Hz
     const double safeMinInterval = std::max(0.12, minIntervalSec);
     double lastPeakStrength = -1.0;
 
     for (int f = 1; f + 1 < frameCount; ++f) {
-        if (energy[f] < 0.12 * globalMaxE)
+        if (a.activeRms[f] < 0.12 * a.maxActive)
             continue;
-        const double o = onset[f];
-        if (o <= 0.0 || o < onset[f - 1] || o < onset[f + 1] || (o == onset[f - 1] && o == onset[f + 1]))
+        const double o = a.flux[f];
+        if (o <= 0.0 || o < a.flux[f - 1] || o < a.flux[f + 1] ||
+            (o == a.flux[f - 1] && o == a.flux[f + 1]))
             continue;
 
         const int wStart = std::max(0, f - winHalf);
@@ -2426,19 +2696,18 @@ QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRat
         const int count = wEnd - wStart + 1;
         double sum = 0.0;
         for (int k = wStart; k <= wEnd; ++k)
-            sum += onset[k];
+            sum += a.flux[k];
         const double mean = sum / count;
         double varSum = 0.0;
         for (int k = wStart; k <= wEnd; ++k) {
-            const double diff = onset[k] - mean;
+            const double diff = a.flux[k] - mean;
             varSum += diff * diff;
         }
         const double sd = std::sqrt(varSum / count);
-        const double threshold = mean + 1.10 * sd;
-        if (o <= threshold)
+        if (o <= mean + 1.10 * sd)
             continue;
 
-        const double t = static_cast<double>(f * hop) / static_cast<double>(sampleRate);
+        const double t = static_cast<double>(f) / a.framesPerSec;
         if (beats.isEmpty() || (t - beats.last()) >= safeMinInterval) {
             beats.append(t);
             lastPeakStrength = o;
@@ -2448,60 +2717,6 @@ QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRat
         }
     }
     return beats;
-}
-
-int Backend::estimateBpmFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec) {
-    const int totalSamples = pcm16.size() / 2;
-    if (totalSamples <= 0 || sampleRate <= 0)
-        return 0;
-
-    const int hop = std::max(1, sampleRate / 50); // 20ms frames (50 Hz)
-    const int maxSamples = (maxDurationSec > 0.1)
-        ? std::min(totalSamples, static_cast<int>(std::llround(maxDurationSec * sampleRate)))
-        : totalSamples;
-    const int frameCount = maxSamples / hop;
-    if (frameCount < 30)
-        return 0;
-
-    QVector<double> energy(frameCount, 0.0);
-    const char *data = pcm16.constData();
-    double maxE = 0.0;
-    for (int f = 0; f < frameCount; ++f) {
-        double sumSq = 0.0;
-        const int base = f * hop;
-        for (int s = 0; s < hop; ++s) {
-            qint16 sample = 0;
-            std::memcpy(&sample, data + (base + s) * 2, sizeof(qint16));
-            const double v = static_cast<double>(sample) / 32768.0;
-            sumSq += v * v;
-        }
-        energy[f] = std::sqrt(sumSq / hop);
-        if (energy[f] > maxE)
-            maxE = energy[f];
-    }
-    if (maxE < 1e-4)
-        return 0;
-
-    QVector<double> flux(frameCount, 0.0);
-    for (int f = 1; f < frameCount; ++f)
-        flux[f] = std::max(0.0, energy[f] - energy[f - 1]);
-
-    const double framesPerSec = static_cast<double>(sampleRate) / static_cast<double>(hop);
-    int bestBpm = 0;
-    double bestScore = 0.0;
-    for (int bpm = 60; bpm <= 180; ++bpm) {
-        const int lag = static_cast<int>(std::lround((60.0 / static_cast<double>(bpm)) * framesPerSec));
-        if (lag <= 0 || lag >= frameCount)
-            continue;
-        double score = 0.0;
-        for (int i = lag; i < frameCount; ++i)
-            score += flux[i] * flux[i - lag];
-        if (score > bestScore) {
-            bestScore = score;
-            bestBpm = bpm;
-        }
-    }
-    return bestScore > 1e-6 ? bestBpm : 0;
 }
 
 bool Backend::hasPhotos() const {
@@ -2560,7 +2775,7 @@ QStringList Backend::clipPaths() const {
 }
 
 void Backend::setDefaultPhotoDuration(double seconds) {
-    const double clamped = std::clamp(seconds, 0.15, 15.0);
+    const double clamped = std::clamp(seconds, 0.08, 15.0);
     if (std::abs(clamped - m_defaultPhotoDuration) < 0.005)
         return;
     recordUndoSnapshot("defaultPhotoDur");
@@ -2867,74 +3082,127 @@ QStringList Backend::buildBeatDetectArgs() const {
 
 void Backend::setBeatsPerCut(int beats) {
     const int norm = (beats >= 4) ? 4 : (beats >= 2 ? 2 : 1);
-    if (norm == m_beatsPerCut)
+    if (norm == m_beatsPerCut && std::abs(m_beatMultiplier - static_cast<double>(norm)) < 0.01)
         return;
     m_beatsPerCut = norm;
+    m_beatMultiplier = static_cast<double>(norm);
     if (!m_beatTimestamps.isEmpty() && m_clips.size() >= 2) {
-        applyDetectedBeats(m_beatTimestamps, m_estimatedBpm);
+        applyDetectedBeats(m_beatTimestamps, m_estimatedBpm, -1.0);
         return;
     }
     emit stateChanged();
 }
 
-void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
+void Backend::setBeatMultiplier(double mult) {
+    static constexpr double kAllowed[] = {0.2, 0.25, 0.5, 1.0, 2.0, 4.0};
+    double snapped = 1.0;
+    double bestDist = 1e9;
+    for (double v : kAllowed) {
+        const double d = std::abs(mult - v);
+        if (d < bestDist) {
+            bestDist = d;
+            snapped = v;
+        }
+    }
+    if (std::abs(snapped - m_beatMultiplier) < 0.005)
+        return;
+    m_beatMultiplier = snapped;
+    m_beatsPerCut = (snapped >= 3.5) ? 4 : (snapped >= 1.5 ? 2 : 1);
+    if (!m_beatTimestamps.isEmpty() && m_clips.size() >= 2) {
+        applyDetectedBeats(m_beatTimestamps, m_estimatedBpm, -1.0);
+        return;
+    }
+    emit stateChanged();
+}
+
+void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm, double detectedDropSec) {
     m_beatTimestamps = beats;
     if (estimatedBpm > 0)
         m_estimatedBpm = estimatedBpm;
+    if (detectedDropSec >= 0.0)
+        m_detectedDropSec = detectedDropSec;
+
     if (m_clips.size() >= 2 && !beats.isEmpty()) {
+        // When a clear vocal-intro -> bass-drop transition is freshly detected, auto-lock Hook Clip #0
+        // right up to the snapped drop beat so the drop kicks hit on Clip #1!
+        if (detectedDropSec >= 0.8 && m_clips.first().isImage) {
+            double snappedDrop = detectedDropSec;
+            double bestDist = 0.16;
+            for (double b : beats) {
+                const double dist = std::abs(b - detectedDropSec);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    snappedDrop = b;
+                }
+            }
+            m_detectedDropSec = snappedDrop;
+            if (!m_hookEnabled || std::abs(m_beatDropSec - 2.5) < 0.02) {
+                m_hookEnabled = true;
+                m_beatDropSec = std::clamp(snappedDrop, 0.5, 15.0);
+            }
+        }
+
         // When Hook mode is active, Clip #0 holds cleanly until beatDropSec,
         // and only beats at or after beatDropSec pace the Drop Montage clips (#1..N-1).
         const bool lockHook = m_hookEnabled && m_clips.first().isImage;
         const double dropAnchor = lockHook ? std::clamp(m_beatDropSec, 0.5, 15.0) : 0.0;
-
-        QList<double> rawCuts;
-        for (double b : beats) {
-            if (lockHook) {
-                if (b >= dropAnchor + 0.18)
-                    rawCuts.append(b - dropAnchor);
-            } else {
-                if (b >= 0.22)
-                    rawCuts.append(b);
-            }
-        }
-        if (rawCuts.isEmpty()) {
-            // Fall back to relative spacing from all detected beats if audio ends before dropAnchor.
-            for (double b : beats) {
-                if (b >= 0.22)
-                    rawCuts.append(b);
-            }
-        }
-        if (rawCuts.isEmpty())
-            rawCuts = beats;
-
-        // Group beats musically (1 = every beat, 2 = every 2 beats, 4 = every 4 beats).
-        QList<double> cuts;
-        const int group = std::max(1, m_beatsPerCut);
-        if (group > 1 && rawCuts.size() >= group) {
-            for (int i = group - 1; i < rawCuts.size(); i += group)
-                cuts.append(rawCuts.at(i));
-        }
-        if (cuts.isEmpty())
-            cuts = rawCuts;
-
-        const double maxClipDur = (group >= 4) ? 8.0 : (group == 2 ? 6.0 : 4.0);
-        // Compute inter-beat intervals and median tempo for fallback when there are more photos than beats.
-        QList<double> intervals;
-        if (!cuts.isEmpty()) {
-            intervals.append(std::clamp(cuts.first(), 0.25, maxClipDur));
-            for (int i = 1; i < cuts.size(); ++i)
-                intervals.append(std::clamp(cuts.at(i) - cuts.at(i - 1), 0.25, maxClipDur));
-        }
-        double medianInterval = 0.5 * group;
-        if (!intervals.isEmpty()) {
-            QList<double> sorted = intervals;
-            std::sort(sorted.begin(), sorted.end());
-            medianInterval = sorted.at(sorted.size() / 2);
-        }
-
+        const double mult = std::clamp(m_beatMultiplier, 0.2, 4.0);
+        const double maxClipDur = (mult >= 3.5) ? 8.0 : (mult >= 1.5 ? 6.0 : 4.0);
         const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
+
+        QList<double> intervals;
+        double medianInterval = 0.5 * mult;
+
+        if (m_estimatedBpm >= 72 && m_estimatedBpm <= 175) {
+            // Phase-locked BPM pacing: exact sub-beat (0.10s strobe, 1/4x, 1/2x) or multi-beat (1x, 2x, 4x) grid.
+            const double beatPeriod = 60.0 / static_cast<double>(m_estimatedBpm);
+            const double step = (mult <= 0.21)
+                ? std::clamp(beatPeriod * 0.2, 0.08, 0.15)
+                : std::clamp(beatPeriod * mult, 0.08, maxClipDur);
+            medianInterval = step;
+        } else {
+            QList<double> rawCuts;
+            for (double b : beats) {
+                if (lockHook) {
+                    if (b >= dropAnchor + 0.18)
+                        rawCuts.append(b - dropAnchor);
+                } else {
+                    if (b >= 0.22)
+                        rawCuts.append(b);
+                }
+            }
+            if (rawCuts.isEmpty()) {
+                for (double b : beats) {
+                    if (b >= 0.22)
+                        rawCuts.append(b);
+                }
+            }
+            if (rawCuts.isEmpty())
+                rawCuts = beats;
+
+            QList<double> cuts;
+            const int group = std::max(1, m_beatsPerCut);
+            if (group > 1 && rawCuts.size() >= group) {
+                for (int i = group - 1; i < rawCuts.size(); i += group)
+                    cuts.append(rawCuts.at(i));
+            }
+            if (cuts.isEmpty())
+                cuts = rawCuts;
+
+            if (!cuts.isEmpty()) {
+                intervals.append(std::clamp(cuts.first() * std::min(1.0, mult), 0.08, maxClipDur));
+                for (int i = 1; i < cuts.size(); ++i)
+                    intervals.append(std::clamp((cuts.at(i) - cuts.at(i - 1)) * std::min(1.0, mult), 0.08, maxClipDur));
+            }
+            if (!intervals.isEmpty()) {
+                QList<double> sorted = intervals;
+                std::sort(sorted.begin(), sorted.end());
+                medianInterval = sorted.at(sorted.size() / 2);
+            }
+        }
+
         recordUndoSnapshot();
-        m_defaultPhotoDuration = std::clamp(medianInterval, 0.15, 15.0);
+        m_defaultPhotoDuration = std::clamp(medianInterval, 0.08, 15.0);
         int ivIdx = 0;
         for (int i = 0; i < m_clips.size(); ++i) {
             if (!m_clips[i].isImage)
@@ -2944,16 +3212,21 @@ void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
                 continue;
             }
             double dur = (ivIdx < intervals.size()) ? intervals.at(ivIdx) : medianInterval;
-            // Compensate slightly for xfade overlap so visual cut centers stay aligned on beat drops.
-            if (useXfade && i > 0)
-                dur = std::clamp(dur + std::min(m_transitionDuration, dur * 0.45) * 0.5, 0.25, maxClipDur);
-            m_clips[i].duration = std::clamp(dur, 0.25, maxClipDur);
+            // Compensate for xfade overlap when xfade is active and clip is long enough for transitions.
+            if (useXfade && i > 0 && dur > 0.22)
+                dur = std::clamp(dur + std::min(m_transitionDuration, dur * 0.45) * 0.5, 0.08, maxClipDur);
+            m_clips[i].duration = std::clamp(dur, 0.08, maxClipDur);
             ++ivIdx;
         }
         recalcClipsMetadata(true);
         invalidatePreviewCache();
-        if (m_estimatedBpm > 0) {
-            m_statusText = tr("Synced %n clips (%1 BPM · %2s avg)", "", m_clips.size())
+        if (m_estimatedBpm > 0 && lockHook && m_detectedDropSec >= 0.8) {
+            m_statusText = tr("Synced %n clips (%1 BPM · drop %2s · %3s/cut)", "", m_clips.size())
+                               .arg(m_estimatedBpm)
+                               .arg(m_beatDropSec, 0, 'f', 2)
+                               .arg(medianInterval, 0, 'f', 2);
+        } else if (m_estimatedBpm > 0) {
+            m_statusText = tr("Synced %n clips (%1 BPM · %2s/cut)", "", m_clips.size())
                                .arg(m_estimatedBpm)
                                .arg(medianInterval, 0, 'f', 2);
         } else {
@@ -2966,6 +3239,70 @@ void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
         emit effectiveDurationChanged();
     }
     emit beatsChanged();
+    emit stateChanged();
+}
+
+void Backend::fillClipsToAudio() {
+    if (!hasAudio() || !hasPhotos() || m_clips.size() < 2)
+        return;
+
+    const double targetDur = std::max(0.5, m_audioDuration - m_audioStart);
+    if (m_videoDuration >= targetDur - 0.04) {
+        m_statusText = tr("Timeline already fills the audio track.");
+        emit stateChanged();
+        return;
+    }
+
+    const int startIdx = (m_hookEnabled && m_clips.first().isImage) ? 1 : 0;
+    QList<ClipItem> pool;
+    for (int i = startIdx; i < m_clips.size(); ++i) {
+        if (m_clips.at(i).isImage)
+            pool.append(m_clips.at(i));
+    }
+    if (pool.isEmpty())
+        return;
+
+    recordUndoSnapshot();
+    const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
+    auto computeCurrentTotal = [&]() -> double {
+        double total = 0.0;
+        for (int i = 0; i < m_clips.size(); ++i) {
+            if (i > 0 && useXfade) {
+                const double prevDur = std::max(0.08, m_clips.at(i - 1).duration);
+                const double curDur = std::max(0.08, m_clips.at(i).duration);
+                total -= std::min({m_transitionDuration, prevDur * 0.45, curDur * 0.45});
+            }
+            total += std::max(0.08, m_clips.at(i).duration);
+        }
+        return total;
+    };
+
+    double curTotal = computeCurrentTotal();
+    int poolIdx = 0;
+    constexpr int kMaxFilledClips = 160;
+    while (curTotal < targetDur - 0.04 && m_clips.size() < kMaxFilledClips) {
+        ClipItem next = pool.at(poolIdx % pool.size());
+        ++poolIdx;
+        const double remaining = targetDur - curTotal;
+        const double prevDur = std::max(0.08, m_clips.last().duration);
+        double overlap = useXfade ? std::min({m_transitionDuration, prevDur * 0.45, next.duration * 0.45}) : 0.0;
+        const double netAdd = std::max(0.05, next.duration - overlap);
+        if (netAdd > remaining + 0.04) {
+            // Trim final photo cleanly to end right on the song end.
+            const double trimmed = std::max(0.08, remaining + (useXfade ? std::min(overlap, remaining * 0.4) : 0.0));
+            next.duration = trimmed;
+        }
+        m_clips.append(next);
+        curTotal = computeCurrentTotal();
+    }
+
+    recalcClipsMetadata(true);
+    invalidatePreviewCache();
+    m_statusText = tr("Filled song to %1s (%n clips)", "", m_clips.size()).arg(m_videoDuration, 0, 'f', 1);
+    m_errorText.clear();
+    emit clipsChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
     emit stateChanged();
 }
 
@@ -2998,13 +3335,14 @@ bool Backend::syncClipsToBeatsSync(QString *errorOut) {
         return false;
     }
     const QByteArray rawPcm = proc.readAllStandardOutput();
-    const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
+    const double dropSec = detectBeatDropFromPcm(rawPcm, 4000, 60.0);
     const int bpm = estimateBpmFromPcm(rawPcm, 4000, 60.0);
+    const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
     if (beats.isEmpty()) {
         if (errorOut) *errorOut = tr("No clear beats detected in audio.");
         return false;
     }
-    applyDetectedBeats(beats, bpm);
+    applyDetectedBeats(beats, bpm, dropSec);
     return true;
 }
 
@@ -3180,7 +3518,7 @@ bool Backend::addClip(const QString &pathOrUrl) {
 void Backend::setClipDuration(int index, double seconds) {
     if (index < 0 || index >= m_clips.size())
         return;
-    const double clamped = std::clamp(seconds, 0.15, 30.0);
+    const double clamped = std::clamp(seconds, 0.08, 30.0);
     if (std::abs(m_clips[index].duration - clamped) < 0.005)
         return;
     recordUndoSnapshot(QString("clipDur_%1").arg(index));
@@ -3202,7 +3540,7 @@ void Backend::setClipEndAtTime(int index, double endSeconds) {
     if (index >= list.size())
         return;
     const double startSec = list.at(index).toMap().value("startSec").toDouble();
-    const double targetDur = std::clamp(endSeconds - startSec, 0.15, 30.0);
+    const double targetDur = std::clamp(endSeconds - startSec, 0.08, 30.0);
     setClipDuration(index, targetDur);
 }
 
@@ -3213,8 +3551,8 @@ void Backend::rollClipBoundary(int leftIndex, double deltaSeconds) {
         return;
     const double curL = m_clips[leftIndex].duration;
     const double curR = m_clips[leftIndex + 1].duration;
-    const double minDelta = std::max(0.15 - curL, curR - 30.0);
-    const double maxDelta = std::min(30.0 - curL, curR - 0.15);
+    const double minDelta = std::max(0.08 - curL, curR - 30.0);
+    const double maxDelta = std::min(30.0 - curL, curR - 0.08);
     const double d = std::clamp(deltaSeconds, minDelta, maxDelta);
     if (std::abs(d) < 0.005)
         return;
@@ -3232,7 +3570,7 @@ void Backend::rollClipBoundary(int leftIndex, double deltaSeconds) {
 }
 
 void Backend::applyUniformPhotoDuration(double seconds) {
-    const double clamped = std::clamp(seconds, 0.15, 15.0);
+    const double clamped = std::clamp(seconds, 0.08, 15.0);
     beginEditGroup();
     bool changedAny = (std::abs(m_defaultPhotoDuration - clamped) >= 0.005);
     if (changedAny) {
@@ -3276,6 +3614,8 @@ void Backend::removeClip(int index) {
         m_sfxHits.clear();
         m_beatTimestamps.clear();
         m_estimatedBpm = 0;
+        m_detectedDropSec = 0.0;
+        m_beatMultiplier = 1.0;
         m_undoStack.clear();
         m_redoStack.clear();
         invalidateSilenceAnalysis();
@@ -5675,8 +6015,11 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
         linear << "transpose=2";
 
     // 4. Aspect ratio / Reframe (Crop & Fill or Blur Background).
+    // For photo montages in crop mode, buildMultiClipPreamble already scales & crops every photo
+    // directly into the target aspect canvas with portrait-safe framing (avoiding double-crop).
+    const bool photoDirectAspect = anyClipIsImage(opts) && opts.reframeMode != "blur";
     double arNum = 0.0, arDen = 0.0;
-    if (parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
+    if (!photoDirectAspect && parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
         const double targetAR = arNum / arDen;
         const int effW = (rot == 90 || rot == 270) ? opts.videoHeight : opts.videoWidth;
         const int effH = (rot == 90 || rot == 270) ? opts.videoWidth : opts.videoHeight;
@@ -7675,7 +8018,9 @@ void Backend::clearAll() {
     m_sfxHits.clear();
     m_beatTimestamps.clear();
     m_estimatedBpm = 0;
+    m_detectedDropSec = 0.0;
     m_beatsPerCut = 1;
+    m_beatMultiplier = 1.0;
     m_detectingBeats = false;
     m_videoPath.clear();
     m_videoDuration = 0.0;

@@ -327,7 +327,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList sfxHits READ sfxHits NOTIFY sfxHitsChanged)
     Q_PROPERTY(QVariantList beatTimestamps READ beatTimestamps NOTIFY beatsChanged)
     Q_PROPERTY(int estimatedBpm READ estimatedBpm NOTIFY beatsChanged)
+    Q_PROPERTY(double detectedDropSec READ detectedDropSec NOTIFY beatsChanged)
     Q_PROPERTY(int beatsPerCut READ beatsPerCut WRITE setBeatsPerCut NOTIFY stateChanged)
+    Q_PROPERTY(double beatMultiplier READ beatMultiplier WRITE setBeatMultiplier NOTIFY stateChanged)
     Q_PROPERTY(bool detectingBeats READ detectingBeats NOTIFY beatsChanged)
 
     Q_PROPERTY(double videoTrimStart READ videoTrimStart WRITE setVideoTrimStart NOTIFY trimChanged)
@@ -530,8 +532,11 @@ public:
     QVariantList sfxHits() const;
     QVariantList beatTimestamps() const;
     int estimatedBpm() const { return m_estimatedBpm; }
+    double detectedDropSec() const { return m_detectedDropSec; }
     int beatsPerCut() const { return m_beatsPerCut; }
     void setBeatsPerCut(int beats);
+    double beatMultiplier() const { return m_beatMultiplier; }
+    void setBeatMultiplier(double mult);
     bool detectingBeats() const { return m_detectingBeats; }
 
     Q_INVOKABLE void pickPhotos();
@@ -552,6 +557,7 @@ public:
     Q_INVOKABLE void removeSfxHit(const QString &id);
     Q_INVOKABLE void clearSfxHits();
     Q_INVOKABLE void syncClipsToBeats();
+    Q_INVOKABLE void fillClipsToAudio();
     bool syncClipsToBeatsSync(QString *errorOut = nullptr);
 
     double videoTrimStart() const { return m_videoTrimStart; }
@@ -867,6 +873,7 @@ public:
     static QList<double> detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
                                             double minIntervalSec = 0.28, double maxDurationSec = 60.0);
     static int estimateBpmFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec = 60.0);
+    static double detectBeatDropFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec = 60.0);
     static QList<double> computeTransitionTimestamps(const ExportOptions &opts);
     static bool isValidLayerEffect(const QString &effect);
 
@@ -970,7 +977,7 @@ private:
     void handlePreviewProgressOutput();
     void invalidateSilenceAnalysis();
     void recalcClipsMetadata(bool resetTrim);
-    void applyDetectedBeats(const QList<double> &beats, int estimatedBpm = 0);
+    void applyDetectedBeats(const QList<double> &beats, int estimatedBpm = 0, double detectedDropSec = -1.0);
     QStringList buildBeatDetectArgs() const;
     EditSnapshot captureSnapshot() const;
     void restoreSnapshot(const EditSnapshot &snap);
@@ -1015,7 +1022,9 @@ private:
     QList<SfxHit> m_sfxHits;
     QList<double> m_beatTimestamps;
     int m_estimatedBpm = 0;
+    double m_detectedDropSec = 0.0;
     int m_beatsPerCut = 1;
+    double m_beatMultiplier = 1.0;
     bool m_detectingBeats = false;
     QProcess m_beatProcess;
     double m_videoDuration = 0.0;

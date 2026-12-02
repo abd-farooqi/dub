@@ -84,6 +84,9 @@ struct ParsedCliOptions {
     double sfxVol = 0.75;
     bool sfxVolSet = false;
     bool beatSync = false;
+    double beatMult = 1.0;
+    bool beatMultSet = false;
+    bool fillAudio = false;
     QStringList sfxHitSpecs;
     QString frameTimeArg;
     QStringList extraClips;
@@ -184,9 +187,11 @@ void printUsage(FILE *stream) {
         "    --isolate-vocals         AI vocal isolation (demucs / audio-separator)\n"
         "  Video edits & Photo Montages:\n"
         "    --clip FILE              Append extra clip or photo to stitch (repeatable)\n"
-        "    --photo-dur 0.15..15     Duration per photo in seconds (default 1.5)\n"
+        "    --photo-dur 0.08..15     Duration per photo in seconds (default 1.5)\n"
         "    --hook [--beat-drop SEC] Hold photo #1 as Hook intro until beat drop, then cut on beats\n"
-        "    --beat-sync              Auto-sync photo durations to audio beats\n"
+        "    --beat-sync              Auto-detect BPM & bass drop and sync cuts to beats\n"
+        "    --beat-mult 0.2|0.25|0.5|1|2|4  Beat multiplier (0.2 = rapid ~0.10s strobe)\n"
+        "    --fill-audio             Loop drop photos to fill the full audio track\n"
         "    --transition cut|crossfade|flash|fadeblack|zoom|whip_left|whip_right|glitch\n"
         "    --transition-dur 0.15..0.6  Transition duration in seconds (default 0.3)\n"
         "    --photo-motion none|ken_burns|zoom_punch|alternating_pan\n"
@@ -266,6 +271,8 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--hook") { o.hookMode = true; }
         else if (a == "--beat-drop") { o.beatDropSec = nextVal().toDouble(); o.beatDropSet = true; o.hookMode = true; }
         else if (a == "--beat-sync") { o.beatSync = true; }
+        else if (a == "--beat-mult") { o.beatMult = nextVal().toDouble(); o.beatMultSet = true; }
+        else if (a == "--fill-audio") { o.fillAudio = true; }
         else if (a == "--transition") { o.transitionArg = nextVal(); o.transitionSet = true; }
         else if (a == "--transition-dur") { o.transitionDur = nextVal().toDouble(); o.transitionDurSet = true; }
         else if (a == "--photo-motion") { o.photoMotionArg = nextVal(); o.photoMotionSet = true; }
@@ -423,6 +430,8 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
         }
     }
 
+    if (o.beatMultSet)
+        backend.setBeatMultiplier(o.beatMult);
     if (o.beatSync) {
         QString beatErr;
         if (!backend.syncClipsToBeatsSync(&beatErr)) {
@@ -430,6 +439,8 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
             return false;
         }
     }
+    if (o.fillAudio)
+        backend.fillClipsToAudio();
 
     for (const QString &spec : o.sfxHitSpecs) {
         QString type = "whoosh";

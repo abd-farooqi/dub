@@ -333,6 +333,15 @@ Rectangle {
                             Item { Layout.fillWidth: true }
 
                             PillButton {
+                                visible: backend.detectedDropSec > 0.5 && Math.abs(backend.beatDropSec - backend.detectedDropSec) > 0.08
+                                text: qsTr("Auto %1s").arg(backend.detectedDropSec.toFixed(2))
+                                enabled: !backend.exporting
+                                onClicked: backend.beatDropSec = backend.detectedDropSec
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Snap to auto-detected bass drop")
+                            }
+
+                            PillButton {
                                 text: qsTr("Set Here (D)")
                                 active: true
                                 enabled: !backend.exporting && root.currentPlayheadSec >= 0.5
@@ -345,7 +354,7 @@ Rectangle {
 
                     Rectangle { Layout.fillWidth: true; height: 1; color: "#1e1e28" }
 
-                    // Drop Pace & Beat Sync
+                    // Drop Pace, Beat Sync & Fill Song
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 6
@@ -358,22 +367,14 @@ Rectangle {
 
                         Item { Layout.fillWidth: true }
 
-                        RowLayout {
-                            visible: backend.beatTimestamps.length > 0
-                            spacing: 3
-                            Repeater {
-                                model: [1, 2, 4]
-                                delegate: PillButton {
-                                    implicitHeight: 22
-                                    leftPadding: 7; rightPadding: 7
-                                    text: modelData + "×"
-                                    active: backend.beatsPerCut === modelData
-                                    enabled: !backend.exporting
-                                    onClicked: backend.beatsPerCut = modelData
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Cut every %1 beat(s)").arg(modelData)
-                                }
-                            }
+                        PillButton {
+                            visible: backend.hasAudio && backend.hasPhotos && backend.clipCount >= 2 &&
+                                     backend.effectiveDuration < Math.max(0.5, backend.audioDuration - backend.audioStart) - 0.25
+                            text: qsTr("Fill Song")
+                            enabled: !backend.exporting
+                            onClicked: backend.fillClipsToAudio()
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Loop drop photos to fill the full audio track")
                         }
 
                         PillButton {
@@ -385,19 +386,50 @@ Rectangle {
                         }
                     }
 
+                    // Beat grid multiplier pills (shown once synced to beats)
+                    Flow {
+                        visible: backend.beatTimestamps.length > 0
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Repeater {
+                            model: {
+                                var _ = translator.language
+                                return [
+                                    { mult: 0.2,  label: qsTr("Strobe"), tip: qsTr("Rapid flash cuts (~0.10s)") },
+                                    { mult: 0.25, label: "¼×",           tip: qsTr("Quarter-beat cuts") },
+                                    { mult: 0.5,  label: "½×",           tip: qsTr("Half-beat cuts") },
+                                    { mult: 1.0,  label: "1×",           tip: qsTr("Cut every beat") },
+                                    { mult: 2.0,  label: "2×",           tip: qsTr("Cut every 2 beats") },
+                                    { mult: 4.0,  label: "4×",           tip: qsTr("Cut every 4 beats") }
+                                ]
+                            }
+                            delegate: PillButton {
+                                implicitHeight: 22
+                                leftPadding: 7; rightPadding: 7
+                                text: modelData.label
+                                active: Math.abs(backend.beatMultiplier - modelData.mult) < 0.02
+                                enabled: !backend.exporting
+                                onClicked: backend.beatMultiplier = modelData.mult
+                                ToolTip.visible: hovered
+                                ToolTip.text: modelData.tip
+                            }
+                        }
+                    }
+
                     Flow {
                         Layout.fillWidth: true
                         spacing: 5
                         Repeater {
                             model: [
-                                { sec: 0.40, label: "0.4s" },
-                                { sec: 0.62, label: "0.6s" },
+                                { sec: 0.10, label: "0.1s" },
+                                { sec: 0.25, label: "0.25s" },
+                                { sec: 0.50, label: "0.5s" },
                                 { sec: 1.00, label: "1.0s" },
                                 { sec: 1.50, label: "1.5s" }
                             ]
                             delegate: PillButton {
                                 text: modelData.label
-                                active: Math.abs(backend.defaultPhotoDuration - modelData.sec) < 0.04
+                                active: Math.abs(backend.defaultPhotoDuration - modelData.sec) < 0.03
                                 enabled: !backend.exporting
                                 onClicked: backend.applyUniformPhotoDuration(modelData.sec)
                             }

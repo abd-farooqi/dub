@@ -84,6 +84,7 @@
   "Audio muted": "Lyd slået fra",
   "Audio swap failed (exit code %1).": "Lydudskiftning mislykkedes (afslutningskode %1).",
   "Audio swap failed: %1": "Lydudskiftning mislykkedes: %1",
+  "Auto %1s": "Auto %1s",
   "Auto-Captions": "Auto-tekster",
   "Auto-Duck": "Auto-dæmp",
   "Auto-captions cancelled.": "Auto-tekster annulleret.",
@@ -194,6 +195,9 @@
   "Cut every": "Klip hver",
   "Cut every %1 beat(s)": "Klip hvert %1. beat",
   "Cut every %1 beats": "Klip for hver %1 taktslag",
+  "Cut every 2 beats": "Klip hvert 2. slag",
+  "Cut every 4 beats": "Klip hvert 4. slag",
+  "Cut every beat": "Klip på hvert slag",
   "Cut on every detected beat": "Klip på hvert registreret taktslag",
   "Cut transition": "Klipovergang",
   "Cyberpunk": "Cyberpunk",
@@ -302,6 +306,11 @@
   "Fast": "Hurtig",
   "File chooser portal error: %1": "Fejl i filvælgerportal: %1",
   "File not found: %1": "Fil ikke fundet: %1",
+  "Fill Song": "Fyld sang",
+  "Filled song to %1s (%n clips)": {
+    "one": "Fyldte sang til %1s (%n klip)",
+    "other": "Fyldte sang til %1s (%n klip)"
+  },
   "Film Strip": "Filmstrimmel",
   "Film grain": "Filmkorn",
   "Filter audio files…": "Filtrer lydfiler…",
@@ -337,6 +346,7 @@
   "HD Preview ✓": "HD-forhåndsvisning ✓",
   "HOOK": "HOOK",
   "HOOK & BEAT DROP": "HOOK & BEAT-DROP",
+  "Half-beat cuts": "Halvtakt-klip",
   "Hall": "Sal",
   "Handheld Shake": "Håndholdt ryst",
   "Hard Cut": "Hårdt klip",
@@ -384,6 +394,7 @@
   "Logo mask, FX area, 9:16 guides, save frame & 1080p enhance": "Logomaske, FX-område, 9:16-guider, gem billede og 1080p-forbedring",
   "Look": "Look",
   "Looking good! Press Preview (P) to watch, tweak any tab, or click Export.": "Det ser godt ud! Tryk Forhåndsvis (P) for at se, finjuster en fane, eller klik Eksporter.",
+  "Loop drop photos to fill the full audio track": "Gentag drop-fotos for at fylde hele lydsporet",
   "Loops to fit": "Gentages for at passe",
   "Lossless": "Tabsfri",
   "Lossless copy": "Tabsfri kopi",
@@ -498,6 +509,7 @@
   "Preview render failed: %1": "Gengivelse af forhåndsvisning mislykkedes: %1",
   "Punch zoom": "Zoom ind",
   "QUICK ACTIONS": "HURTIGE HANDLINGER",
+  "Quarter-beat cuts": "Kvarttakt-klip",
   "Quick Video Edit": "Hurtig videoredigering",
   "Quit": "Afslut",
   "RGB Glitch": "RGB-glitch",
@@ -505,6 +517,7 @@
   "RGB shift": "RGB-forskydning",
   "Ramp %1×": "Rampe %1×",
   "Ramp speed": "Rampehastighed",
+  "Rapid flash cuts (~0.10s)": "Hurtige flash-klip (~0,10s)",
   "Re-encode": "Genkod",
   "Ready · Space to play · Ctrl+E to export %1": "Klar · Mellemrum for at afspille · Ctrl+E for at eksportere %1",
   "Ready — Dub never modifies your original files": "Klar — Dub ændrer aldrig dine originalfiler",
@@ -627,6 +640,7 @@
   "Snap": "Kvik",
   "Snap Beat Drop to current playhead (D)": "Lås Beat-Drop til nuværende position (D)",
   "Snap this photo's cut to the current playhead": "Lås dette fotos klip til nuværende afspilningsmarkør",
+  "Snap to auto-detected bass drop": "Fastgør til automatisk fundet basdrop",
   "Soft bloom": "Blød glød",
   "Sound on every cut": "Lyd ved hvert klip",
   "Speech %1%": "Tale %1 %",
@@ -649,6 +663,7 @@
   "Stop": "Stop",
   "Story": "Historie",
   "Strip room hiss/hum and level speaking volume": "Fjern baggrundssusen/brummen og udjævn talelydstyrke",
+  "Strobe": "Strobe",
   "Studio Reverb": "Studierumklang",
   "Stylize the whole clip or draw a box to blur/stylize a specific area.": "Stiliser hele klippet, eller tegn en boks for at sløre/stilisere et område.",
   "Subs": "Undertekster",
@@ -667,6 +682,14 @@
   "Synced %n clips (%1 BPM · %2s avg)": {
     "one": "Synkroniserede %n klip (%1 BPM · %2s gns.)",
     "other": "Synkroniserede %n klip (%1 BPM · %2s gns.)"
+  },
+  "Synced %n clips (%1 BPM · %2s/cut)": {
+    "one": "Synkroniserede %n klip (%1 BPM · %2s/klip)",
+    "other": "Synkroniserede %n klip (%1 BPM · %2s/klip)"
+  },
+  "Synced %n clips (%1 BPM · drop %2s · %3s/cut)": {
+    "one": "Synkroniserede %n klip (%1 BPM · drop %2s · %3s/klip)",
+    "other": "Synkroniserede %n klip (%1 BPM · drop %2s · %3s/klip)"
   },
   "Synced %n clips to beat (%1s avg)": {
     "one": "Synkroniserede %n klip til takten (%1s gns.)",
@@ -694,6 +717,7 @@
   "This video has no audio track to transcribe.": "Denne video har intet lydspor at transskribere.",
   "Time range": "Tidsrum",
   "Timed SFX hits (at playhead)": "Timede SFX-lyde (ved afspilningshoved)",
+  "Timeline already fills the audio track.": "Tidslinjen fylder allerede lydsporet.",
   "Title or caption text…": "Titel eller billedtekst…",
   "Toggle 9:16 Reels / TikTok / Shorts safe-zone guides": "Skift 9:16 Reels / TikTok / Shorts sikkerhedszoner",
   "Toggle Before / After compare": "Skift Før / Efter-sammenligning",
