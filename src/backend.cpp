@@ -3195,6 +3195,42 @@ void Backend::setClipDuration(int index, double seconds) {
     emit stateChanged();
 }
 
+void Backend::setClipEndAtTime(int index, double endSeconds) {
+    if (index < 0 || index >= m_clips.size() || !m_clips[index].isImage)
+        return;
+    const QVariantList list = clips();
+    if (index >= list.size())
+        return;
+    const double startSec = list.at(index).toMap().value("startSec").toDouble();
+    const double targetDur = std::clamp(endSeconds - startSec, 0.15, 30.0);
+    setClipDuration(index, targetDur);
+}
+
+void Backend::rollClipBoundary(int leftIndex, double deltaSeconds) {
+    if (leftIndex < 0 || leftIndex + 1 >= m_clips.size())
+        return;
+    if (!m_clips[leftIndex].isImage || !m_clips[leftIndex + 1].isImage)
+        return;
+    const double curL = m_clips[leftIndex].duration;
+    const double curR = m_clips[leftIndex + 1].duration;
+    const double minDelta = std::max(0.15 - curL, curR - 30.0);
+    const double maxDelta = std::min(30.0 - curL, curR - 0.15);
+    const double d = std::clamp(deltaSeconds, minDelta, maxDelta);
+    if (std::abs(d) < 0.005)
+        return;
+    recordUndoSnapshot(QString("rollClip_%1").arg(leftIndex));
+    m_clips[leftIndex].duration = curL + d;
+    m_clips[leftIndex + 1].duration = curR - d;
+    if (leftIndex == 0 && m_hookEnabled)
+        m_beatDropSec = std::clamp(m_clips[0].duration, 0.5, 15.0);
+    recalcClipsMetadata(true);
+    invalidatePreviewCache();
+    emit clipsChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
 void Backend::applyUniformPhotoDuration(double seconds) {
     const double clamped = std::clamp(seconds, 0.15, 15.0);
     beginEditGroup();

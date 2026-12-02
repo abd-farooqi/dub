@@ -1962,6 +1962,16 @@ private slots:
         backend.applyUniformPhotoDuration(0.45);
         QCOMPARE(backend.clips().first().toMap().value("duration").toDouble(), hookBefore);
         QCOMPARE(backend.clips().at(1).toMap().value("duration").toDouble(), 0.45);
+
+        // Verify direct rolling boundary edit and End-at-Playhead snap.
+        const double c1Before = backend.clips().at(1).toMap().value("duration").toDouble();
+        const double c2Before = backend.clips().at(2).toMap().value("duration").toDouble();
+        backend.rollClipBoundary(1, 0.15);
+        QVERIFY(std::abs(backend.clips().at(1).toMap().value("duration").toDouble() - (c1Before + 0.15)) < 0.01);
+        QVERIFY(std::abs(backend.clips().at(2).toMap().value("duration").toDouble() - (c2Before - 0.15)) < 0.01);
+        backend.setClipEndAtTime(0, 3.10);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 3.10) < 0.01);
+        QVERIFY(std::abs(backend.beatDropSec() - 3.10) < 0.01);
     }
 
     void hookBeatDropFilterGraphAndRealExport() {

@@ -540,6 +540,8 @@ public:
     Q_INVOKABLE bool addClips(const QStringList &pathsOrUrls);
     Q_INVOKABLE bool addClip(const QString &pathOrUrl);
     Q_INVOKABLE void setClipDuration(int index, double seconds);
+    Q_INVOKABLE void setClipEndAtTime(int index, double endSeconds);
+    Q_INVOKABLE void rollClipBoundary(int leftIndex, double deltaSeconds);
     Q_INVOKABLE void applyUniformPhotoDuration(double seconds);
     Q_INVOKABLE void removeClip(int index);
     Q_INVOKABLE void moveClip(int fromIndex, int toIndex);

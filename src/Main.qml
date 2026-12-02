@@ -1062,9 +1062,9 @@ ApplicationWindow {
                     objectName: "timelineDock"
                     Layout.fillWidth: true
                     Layout.fillHeight: false
-                    Layout.preferredHeight: 158
-                    Layout.minimumHeight: 158
-                    Layout.maximumHeight: 158
+                    Layout.preferredHeight: 180
+                    Layout.minimumHeight: 180
+                    Layout.maximumHeight: 180
                     playheadSec: win.previewPositionSec
                     totalDuration: win.activeTimelineDuration()
                     usingRenderedPreview: win.usingRenderedPreview
