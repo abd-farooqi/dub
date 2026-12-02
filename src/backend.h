@@ -172,6 +172,7 @@ struct ExportOptions {
     QString transitionSfxPath;
     double sfxVolume = 0.75;
     QList<SfxHit> sfxHits;
+    QList<double> beatTimestamps;
 
     QString audioPath;
     QString tempOutputPath;
@@ -303,6 +304,8 @@ class Backend : public QObject {
     Q_PROPERTY(double sfxVolume READ sfxVolume WRITE setSfxVolume NOTIFY stateChanged)
     Q_PROPERTY(QVariantList sfxHits READ sfxHits NOTIFY sfxHitsChanged)
     Q_PROPERTY(QVariantList beatTimestamps READ beatTimestamps NOTIFY beatsChanged)
+    Q_PROPERTY(int estimatedBpm READ estimatedBpm NOTIFY beatsChanged)
+    Q_PROPERTY(int beatsPerCut READ beatsPerCut WRITE setBeatsPerCut NOTIFY stateChanged)
     Q_PROPERTY(bool detectingBeats READ detectingBeats NOTIFY beatsChanged)
 
     Q_PROPERTY(double videoTrimStart READ videoTrimStart WRITE setVideoTrimStart NOTIFY trimChanged)
@@ -486,6 +489,9 @@ public:
     void setSfxVolume(double volume);
     QVariantList sfxHits() const;
     QVariantList beatTimestamps() const;
+    int estimatedBpm() const { return m_estimatedBpm; }
+    int beatsPerCut() const { return m_beatsPerCut; }
+    void setBeatsPerCut(int beats);
     bool detectingBeats() const { return m_detectingBeats; }
 
     Q_INVOKABLE void pickPhotos();
@@ -790,6 +796,7 @@ public:
     static void computePhotoCanvasSize(int firstW, int firstH, int *outW, int *outH);
     static QList<double> detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
                                             double minIntervalSec = 0.28, double maxDurationSec = 60.0);
+    static int estimateBpmFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec = 60.0);
     static QList<double> computeTransitionTimestamps(const ExportOptions &opts);
     static bool isValidLayerEffect(const QString &effect);
 
@@ -891,7 +898,7 @@ private:
     void handlePreviewProgressOutput();
     void invalidateSilenceAnalysis();
     void recalcClipsMetadata(bool resetTrim);
-    void applyDetectedBeats(const QList<double> &beats);
+    void applyDetectedBeats(const QList<double> &beats, int estimatedBpm = 0);
     QStringList buildBeatDetectArgs() const;
     EditSnapshot captureSnapshot() const;
     void restoreSnapshot(const EditSnapshot &snap);
@@ -933,6 +940,8 @@ private:
     double m_sfxVolume = 0.75;
     QList<SfxHit> m_sfxHits;
     QList<double> m_beatTimestamps;
+    int m_estimatedBpm = 0;
+    int m_beatsPerCut = 1;
     bool m_detectingBeats = false;
     QProcess m_beatProcess;
     double m_videoDuration = 0.0;

@@ -1,4 +1,4 @@
-// dub — instant-feedback quick video editor and audio swapper.
+// dub — native Omarchy video editor, photo montage maker, and audio swapper.
 
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -25,7 +25,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("dub");
-    app.setApplicationVersion("0.7.0");
+    app.setApplicationVersion("0.8.0");
     app.setDesktopFileName("dub");
     app.setWindowIcon(QIcon::fromTheme("dub"));
 

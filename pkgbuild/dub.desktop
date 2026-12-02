@@ -2,8 +2,8 @@
 Type=Application
 Name=Dub
 Name[da]=Dub
-Comment=Replace a video's audio track from another video or audio file
-Comment[da]=Erstat en videos lydspor fra en anden video- eller lydfil
+Comment=Native video editor, photo montage maker, and audio swapper
+Comment[da]=Indbygget videoredigering, fotomontage-værktøj og lydudskifter
 Exec=dub %f
 Icon=dub
 Terminal=false

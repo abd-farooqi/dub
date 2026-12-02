@@ -2,12 +2,13 @@
 
 ![Dub screenshot](screenshot.png)
 
-Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video editing, **Photo-to-Edit Montage Mode**, and audio swapping — combine videos or batches of photos with 1-click beat-synced cuts, viral transitions, photo motion, and synthesized/custom sound effects, preview live visual edits & `9:16` safe-zone guides at 60fps, auto-duck music under clean speech, remove dead air in one click, export to MP4 / Target Size MB / GIF / Audio-Only / PNG frame with live progress & cancel, and automate batch workflows from the CLI.
+Native Omarchy desktop studio (C++ / Qt Quick) for video editing, **Photo-to-Edit Montages**, and 1-click audio swapping — spacious 60/40 Canvas + docked 6-tab Inspector (`Recipes`, `Audio`, `Color`, `FX`, `Motion`, `Text`), beat-synced cuts with BPM estimation & musical beat grouping, beat-locked camera pulse/shake, smoothstep photo motion, viral transitions, synthesized & custom SFX, live 60fps preview & `9:16` safe-zone guides, auto-ducking & clean speech, 1-click silence jump-cuts, multi-format exports (MP4 / Target MB / GIF / Audio / PNG), and headless batch CLI.
 
 ## Features
 
-- **Photo-to-Edit Montage Mode & Beat-Sync Auto-Cut:** Drop or multi-select 10–30+ photos (`.jpg`, `.png`, `.webp`, `.bmp`, `.tif`) and/or videos at once (`+ Photos` / `+ Clip`), auto-size mixed aspect ratios cleanly up to 1080p (`force_original_aspect_ratio=increase,crop`), hit **Sync to Beat** to analyze audio peaks and align photo cuts to beat drops, or pick 1-click tempo presets (`0.3s Fast`, `0.5s Beat`, `1.0s Snap`, `1.5s Chill`, `2.5s Story`) with per-photo duration chips.
-- **Viral Edit Transitions, Alive Photo Motion & Sound Effects (SFX):** 8 `xfade` transitions (`Hard Cut`, `Crossfade`, `Flash`, `Dip Black`, `Zoom`, `Whip Left`, `Whip Right`, `Glitch`) with safe auto-clamped duration (`0.15s–0.60s`), per-photo motion (`Ken Burns`, `Zoom Punch`, `Alt Pan`), built-in synthesized **Transition SFX** (`Whoosh`, `Bass Drop`, `Flash Pop`, `Shutter`, `Riser`, or custom `.wav`/`.mp3`/`.m4a` file), and **Timed SFX Hits** placed at exact playhead seconds with amber timeline markers.
+- **Docked Editor Studio UI:** Calm 60/40 workspace with a generous live preview canvas, scrubbable playhead timeline (trim span, cyan FX ranges, beat ticks, amber SFX markers), click-to-seek media filmstrip, and an always-visible 6-tab inspector (`Recipes`, `Audio`, `Color`, `FX`, `Motion`, `Text`) with active-edit dots. Drag any audio track onto the inspector (or press `A` / pick from Library `S`) to load it and jump straight to the `Audio` tab.
+- **Photo-to-Edit Montage Mode, BPM & Beat-Sync:** Drop or multi-select 10–30+ photos (`.jpg`, `.png`, `.webp`, `.bmp`, `.tif`) and/or videos at once (`+ Photos` / `+ Clip`), hit **Sync to Beat** to estimate BPM and align cuts to every `1×`, `2×`, or `4×` beat, or pick 1-click tempo presets (`0.3s Fast`–`2.5s Story`) with per-photo duration chips and click-to-seek clip tiles.
+- **Viral Edit Transitions, Smoothstep Photo Motion & SFX:** 8 `xfade` transitions (`Hard Cut`, `Crossfade`, `Flash`, `Dip Black`, `Zoom`, `Whip Left`, `Whip Right`, `Glitch`), smoothstep-eased still photo motion (`Ken Burns`, `Zoom Punch`, `Alt Pan`), beat-locked `Beat Pulse` & `Handheld Shake`, built-in synthesized **Transition SFX** (`Whoosh`, `Bass Drop`, `Flash Pop`, `Shutter`, `Riser`, or custom file), and **Timed SFX Hits** at exact playhead seconds.
 - **12 Cinematic Color Looks, Fine Sliders & `.cube` 3D LUTs:** Real-time 60fps preview of 12 color presets (`Warm`, `Moody`, `Vivid`, `Crisp`, `B&W`, `Teal & Orange`, `Vintage`, `Cyberpunk`, `Noir`, `Sepia`, `Pastel`, `Golden Hour`), fine-tuning sliders (`Brightness`, `Contrast`, `Saturation`, `Warmth`, `Exposure`, `Sharpness / Soft Focus`), radial `Vignette`, and `.cube` **3D LUT** (`lut3d`).
 - **Creative Visual FX, Overlays & Frames:** One-click stylization (`VHS Retro`, `RGB Glitch`, `Dreamy Glow`, `Pixel Art`, `Sketch`, `Light Trails`, `Mirror Split`, `Invert`), stackable polish sliders (`Film Grain`, `RGB Shift`, `Soft Bloom`, `Focus Blur`), **Cinema 2.35:1 letterbox bars**, and border frames (`Thin White`, `Polaroid`, `Film Strip`).
 - **Targeted Per-Pixel & Per-Second Effect Layers (`F`):** Press `F` (or click **FX Area**) to drag over any pixel box on the video—or enter exact `X, Y, W, H` pixels down to `1×1`—and set an exact `Start–End` second range (with 1-click **In** / **Out** playhead buttons and cyan span markers right on the timeline). Stack as many independent layers (`Blur`, `Pixelate`, `Glitch`, `VHS`, `B&W`, `Warm`, `Cyberpunk`, `Sepia`, `Invert`, `Sketch`, `Vivid`, `Brighten`, `Darken`, `Grain`, `RGB Shift`, `Bloom`) as you want!
@@ -33,14 +34,14 @@ Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video e
 | `[` / `]` | Nudge audio start by −1s / +1s (`Shift` for ±5s) |
 | `M` | Toggle logo / caption mask drawing mode |
 | `F` | Draw pixel region & second range for targeted FX |
-| `E` | Toggle tabbed Effects & Recipes drawer |
+| `E` / `Shift+E` | Cycle studio inspector tabs (`Recipes`, `Audio`, `Color`, `FX`, `Motion`, `Text`) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Global undo / redo across all edits |
 | `B` | Bookmark current audio & start timestamp |
 | `S` | Toggle saved audio library drawer |
 | `Space` | Export video / swap audio beside source |
 | `Ctrl+S` | Save output to a custom location |
 | `O` | Open exported output |
-| `R` | Reset both slots |
+| `R` | Reset workspace |
 | `?` | Toggle shortcut guide |
 | `Q` | Quit |
 

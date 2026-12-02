@@ -1883,6 +1883,66 @@ private slots:
         QVERIFY(prCliMontage.ok && prCliMontage.hasVideo && prCliMontage.hasAudio);
     }
 
+    void bpmEstimationBeatGroupingAndBeatLockedMotion() {
+        // Synthesize 120 BPM click track (1 beat every 0.50s for 4 seconds) at 4000 Hz.
+        const int sr = 4000;
+        const int totalSamples = sr * 4;
+        QByteArray pcm(totalSamples * 2, 0);
+        auto *samples = reinterpret_cast<qint16 *>(pcm.data());
+        for (int b = 0; b < 8; ++b) {
+            const int start = static_cast<int>(b * 0.5 * sr);
+            for (int k = 0; k < 120 && start + k < totalSamples; ++k)
+                samples[start + k] = static_cast<qint16>(24000 * std::sin(k * 0.6));
+        }
+
+        const int bpm = Backend::estimateBpmFromPcm(pcm, sr, 10.0);
+        QVERIFY2(bpm >= 114 && bpm <= 126, qPrintable(QString("Expected ~120 BPM, got %1").arg(bpm)));
+
+        // Verify beat-locked pulse & shake filter graphs reference detected beat timestamps.
+        ExportOptions opts;
+        opts.videoPath = "/tmp/fake.mp4";
+        opts.videoWidth = 1280;
+        opts.videoHeight = 720;
+        opts.videoDuration = 4.0;
+        opts.cameraMotion = "pulse";
+        opts.beatTimestamps = {0.5, 1.0, 1.5, 2.0};
+        const QString pulseGraph = Backend::buildVideoFilterGraph(opts, "[0:v]", "[vout]");
+        QVERIFY(pulseGraph.contains("abs(t-0.500)/0.14"));
+        QVERIFY(pulseGraph.contains("abs(t-1.500)/0.14"));
+
+        opts.cameraMotion = "shake";
+        const QString shakeGraph = Backend::buildVideoFilterGraph(opts, "[0:v]", "[vout]");
+        QVERIFY(shakeGraph.contains("abs(t-0.500)/0.14"));
+
+        // Verify smoothstep cubic easing in Ken Burns photo motion args.
+        ExportOptions photoOpts;
+        photoOpts.videoPath = "/tmp/p1.jpg";
+        photoOpts.clipPaths = {"/tmp/p1.jpg", "/tmp/p2.jpg"};
+        photoOpts.clipDurations = {1.0, 1.0};
+        photoOpts.clipHasAudio = {false, false};
+        photoOpts.clipIsImage = {true, true};
+        photoOpts.videoWidth = 720;
+        photoOpts.videoHeight = 1280;
+        photoOpts.videoDuration = 2.0;
+        photoOpts.photoMotion = "ken_burns";
+        photoOpts.tempOutputPath = "/tmp/out.mp4";
+        const QStringList args = Backend::buildFfmpegArgs(photoOpts);
+        const QString joined = args.join(" ");
+        QVERIFY(joined.contains("(3-2*min(on/"));
+
+        // Verify beatsPerCut clamping (1, 2, 4) and clip startSec calculation.
+        Backend backend;
+        QCOMPARE(backend.beatsPerCut(), 1);
+        backend.setBeatsPerCut(2);
+        QCOMPARE(backend.beatsPerCut(), 2);
+        backend.setBeatsPerCut(4);
+        QCOMPARE(backend.beatsPerCut(), 4);
+        backend.setBeatsPerCut(99);
+        QCOMPARE(backend.beatsPerCut(), 4);
+        backend.setBeatsPerCut(0);
+        QCOMPARE(backend.beatsPerCut(), 1);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);

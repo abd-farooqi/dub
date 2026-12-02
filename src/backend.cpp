@@ -588,14 +588,17 @@ QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH
 
     const int frames = std::max(2, static_cast<int>(std::lround(std::max(0.15, dur) * 30.0)));
     const int denom = std::max(1, frames - 1);
+    // Smoothstep cubic easing p*p*(3-2*p) gives organic ease-in/out on still photos.
+    const QString prog = QString("min(on/%1,1)").arg(denom);
+    const QString ease = QString("(%1*%1*(3-2*%1))").arg(prog);
     QString zp;
     if (mot == "ken_burns") {
         if (clipIndex % 2 == 0) {
-            zp = QString("zoompan=z='1.0+0.14*(on/%1)':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
-                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+            zp = QString("zoompan=z='1.0+0.14*%1':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(ease).arg(frames).arg(targetW).arg(targetH);
         } else {
-            zp = QString("zoompan=z='1.14-0.14*(on/%1)':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
-                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+            zp = QString("zoompan=z='1.14-0.14*%1':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(ease).arg(frames).arg(targetW).arg(targetH);
         }
     } else if (mot == "zoom_punch") {
         const double punchFrames = std::max(2.0, frames * 0.35);
@@ -603,11 +606,11 @@ QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH
                  .arg(punchFrames, 0, 'f', 2).arg(frames).arg(targetW).arg(targetH);
     } else if (mot == "alternating_pan") {
         if (clipIndex % 2 == 0) {
-            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*(on/%1)':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
-                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*%1':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(ease).arg(frames).arg(targetW).arg(targetH);
         } else {
-            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*(1-on/%1)':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
-                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*(1-%1)':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(ease).arg(frames).arg(targetW).arg(targetH);
         }
     } else {
         return QString("%1,fps=30,settb=AVTB,format=yuv420p%2").arg(scaleCrop, outLabel);
@@ -1285,13 +1288,14 @@ Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *paren
         }
         const QByteArray rawPcm = m_beatProcess.readAllStandardOutput();
         const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
+        const int bpm = estimateBpmFromPcm(rawPcm, 4000, 60.0);
         if (beats.isEmpty()) {
             m_statusText = tr("No clear beats detected — try a tempo preset.");
             emit beatsChanged();
             emit stateChanged();
             return;
         }
-        applyDetectedBeats(beats);
+        applyDetectedBeats(beats, bpm);
     });
 
     connect(&m_beatProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -2410,6 +2414,60 @@ QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRat
     return beats;
 }
 
+int Backend::estimateBpmFromPcm(const QByteArray &pcm16, int sampleRate, double maxDurationSec) {
+    const int totalSamples = pcm16.size() / 2;
+    if (totalSamples <= 0 || sampleRate <= 0)
+        return 0;
+
+    const int hop = std::max(1, sampleRate / 50); // 20ms frames (50 Hz)
+    const int maxSamples = (maxDurationSec > 0.1)
+        ? std::min(totalSamples, static_cast<int>(std::llround(maxDurationSec * sampleRate)))
+        : totalSamples;
+    const int frameCount = maxSamples / hop;
+    if (frameCount < 30)
+        return 0;
+
+    QVector<double> energy(frameCount, 0.0);
+    const char *data = pcm16.constData();
+    double maxE = 0.0;
+    for (int f = 0; f < frameCount; ++f) {
+        double sumSq = 0.0;
+        const int base = f * hop;
+        for (int s = 0; s < hop; ++s) {
+            qint16 sample = 0;
+            std::memcpy(&sample, data + (base + s) * 2, sizeof(qint16));
+            const double v = static_cast<double>(sample) / 32768.0;
+            sumSq += v * v;
+        }
+        energy[f] = std::sqrt(sumSq / hop);
+        if (energy[f] > maxE)
+            maxE = energy[f];
+    }
+    if (maxE < 1e-4)
+        return 0;
+
+    QVector<double> flux(frameCount, 0.0);
+    for (int f = 1; f < frameCount; ++f)
+        flux[f] = std::max(0.0, energy[f] - energy[f - 1]);
+
+    const double framesPerSec = static_cast<double>(sampleRate) / static_cast<double>(hop);
+    int bestBpm = 0;
+    double bestScore = 0.0;
+    for (int bpm = 60; bpm <= 180; ++bpm) {
+        const int lag = static_cast<int>(std::lround((60.0 / static_cast<double>(bpm)) * framesPerSec));
+        if (lag <= 0 || lag >= frameCount)
+            continue;
+        double score = 0.0;
+        for (int i = lag; i < frameCount; ++i)
+            score += flux[i] * flux[i - lag];
+        if (score > bestScore) {
+            bestScore = score;
+            bestBpm = bpm;
+        }
+    }
+    return bestScore > 1e-6 ? bestBpm : 0;
+}
+
 bool Backend::hasPhotos() const {
     for (const ClipItem &c : m_clips) {
         if (c.isImage)
@@ -2430,11 +2488,21 @@ int Backend::photoCount() const {
 QVariantList Backend::clips() const {
     QVariantList out;
     out.reserve(m_clips.size());
-    for (const ClipItem &c : m_clips) {
+    const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
+    double cursor = 0.0;
+    for (int i = 0; i < m_clips.size(); ++i) {
+        const ClipItem &c = m_clips.at(i);
+        if (i > 0 && useXfade) {
+            const double prevDur = std::max(0.1, m_clips.at(i - 1).duration);
+            const double curDur = std::max(0.1, c.duration);
+            const double overlap = std::min({m_transitionDuration, prevDur * 0.45, curDur * 0.45});
+            cursor = std::max(0.0, cursor - overlap);
+        }
         QVariantMap m;
         m.insert("path", c.path);
         m.insert("name", QFileInfo(c.path).fileName());
         m.insert("duration", c.duration);
+        m.insert("startSec", cursor);
         m.insert("width", c.width);
         m.insert("height", c.height);
         m.insert("hasAudio", c.hasAudio);
@@ -2442,6 +2510,7 @@ QVariantList Backend::clips() const {
         m.insert("thumbUrl", c.thumbUrl.isEmpty() && c.isImage ? QUrl::fromLocalFile(c.path) : c.thumbUrl);
         m.insert("resolution", (c.width > 0 && c.height > 0) ? QString("%1×%2").arg(c.width).arg(c.height) : QString());
         out.append(m);
+        cursor += std::max(0.0, c.duration);
     }
     return out;
 }
@@ -2664,26 +2733,51 @@ QStringList Backend::buildBeatDetectArgs() const {
     return args;
 }
 
-void Backend::applyDetectedBeats(const QList<double> &beats) {
+void Backend::setBeatsPerCut(int beats) {
+    const int norm = (beats >= 4) ? 4 : (beats >= 2 ? 2 : 1);
+    if (norm == m_beatsPerCut)
+        return;
+    m_beatsPerCut = norm;
+    if (!m_beatTimestamps.isEmpty() && m_clips.size() >= 2) {
+        applyDetectedBeats(m_beatTimestamps, m_estimatedBpm);
+        return;
+    }
+    emit stateChanged();
+}
+
+void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
     m_beatTimestamps = beats;
+    if (estimatedBpm > 0)
+        m_estimatedBpm = estimatedBpm;
     if (m_clips.size() >= 2 && !beats.isEmpty()) {
         // Filter out tiny leading transients < 0.22s so the first photo isn't a 1-frame flash.
-        QList<double> cuts;
+        QList<double> rawCuts;
         for (double b : beats) {
             if (b >= 0.22)
-                cuts.append(b);
+                rawCuts.append(b);
+        }
+        if (rawCuts.isEmpty())
+            rawCuts = beats;
+
+        // Group beats musically (1 = every beat, 2 = every 2 beats, 4 = every 4 beats).
+        QList<double> cuts;
+        const int group = std::max(1, m_beatsPerCut);
+        if (group > 1 && rawCuts.size() >= group) {
+            for (int i = group - 1; i < rawCuts.size(); i += group)
+                cuts.append(rawCuts.at(i));
         }
         if (cuts.isEmpty())
-            cuts = beats;
+            cuts = rawCuts;
 
+        const double maxClipDur = (group >= 4) ? 8.0 : (group == 2 ? 6.0 : 4.0);
         // Compute inter-beat intervals and median tempo for fallback when there are more photos than beats.
         QList<double> intervals;
         if (!cuts.isEmpty()) {
-            intervals.append(std::clamp(cuts.first(), 0.25, 4.0));
+            intervals.append(std::clamp(cuts.first(), 0.25, maxClipDur));
             for (int i = 1; i < cuts.size(); ++i)
-                intervals.append(std::clamp(cuts.at(i) - cuts.at(i - 1), 0.25, 4.0));
+                intervals.append(std::clamp(cuts.at(i) - cuts.at(i - 1), 0.25, maxClipDur));
         }
-        double medianInterval = 0.5;
+        double medianInterval = 0.5 * group;
         if (!intervals.isEmpty()) {
             QList<double> sorted = intervals;
             std::sort(sorted.begin(), sorted.end());
@@ -2700,14 +2794,20 @@ void Backend::applyDetectedBeats(const QList<double> &beats) {
             double dur = (ivIdx < intervals.size()) ? intervals.at(ivIdx) : medianInterval;
             // Compensate slightly for xfade overlap so visual cut centers stay aligned on beat drops.
             if (useXfade && i > 0)
-                dur = std::clamp(dur + std::min(m_transitionDuration, dur * 0.45) * 0.5, 0.25, 4.0);
-            m_clips[i].duration = std::clamp(dur, 0.25, 4.0);
+                dur = std::clamp(dur + std::min(m_transitionDuration, dur * 0.45) * 0.5, 0.25, maxClipDur);
+            m_clips[i].duration = std::clamp(dur, 0.25, maxClipDur);
             ++ivIdx;
         }
         recalcClipsMetadata(true);
         invalidatePreviewCache();
-        m_statusText = tr("Synced %n clips to beat (%1s avg)", "", m_clips.size())
-                           .arg(medianInterval, 0, 'f', 2);
+        if (m_estimatedBpm > 0) {
+            m_statusText = tr("Synced %n clips (%1 BPM · %2s avg)", "", m_clips.size())
+                               .arg(m_estimatedBpm)
+                               .arg(medianInterval, 0, 'f', 2);
+        } else {
+            m_statusText = tr("Synced %n clips to beat (%1s avg)", "", m_clips.size())
+                               .arg(medianInterval, 0, 'f', 2);
+        }
         m_errorText.clear();
         emit clipsChanged();
         emit trimChanged();
@@ -2745,12 +2845,14 @@ bool Backend::syncClipsToBeatsSync(QString *errorOut) {
         if (errorOut) *errorOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
         return false;
     }
-    const QList<double> beats = detectBeatsFromPcm(proc.readAllStandardOutput(), 4000, 0.28, 60.0);
+    const QByteArray rawPcm = proc.readAllStandardOutput();
+    const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
+    const int bpm = estimateBpmFromPcm(rawPcm, 4000, 60.0);
     if (beats.isEmpty()) {
         if (errorOut) *errorOut = tr("No clear beats detected in audio.");
         return false;
     }
-    applyDetectedBeats(beats);
+    applyDetectedBeats(beats, bpm);
     return true;
 }
 
@@ -2979,6 +3081,7 @@ void Backend::removeClip(int index) {
         m_effectLayers.clear();
         m_sfxHits.clear();
         m_beatTimestamps.clear();
+        m_estimatedBpm = 0;
         m_undoStack.clear();
         m_redoStack.clear();
         invalidateSilenceAnalysis();
@@ -4652,6 +4755,7 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
     m_effectLayers.clear();
     m_sfxHits.clear();
     m_beatTimestamps.clear();
+    m_estimatedBpm = 0;
     m_undoStack.clear();
     m_redoStack.clear();
     m_lastUndoTag.clear();
@@ -4698,6 +4802,7 @@ bool Backend::setAudioPath(const QString &pathOrUrl) {
 
     m_audioStart = 0.0;
     m_beatTimestamps.clear();
+    m_estimatedBpm = 0;
     m_outputPath.clear();
     m_statusText.clear();
     m_errorText.clear();
@@ -5084,13 +5189,43 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
                               "x='(iw-ow)*min(1,t/%1)':y='(ih-oh)/2'")
                           .arg(motDur, 0, 'f', 2);
         } else if (opts.cameraMotion == "shake") {
+            QStringList beatTerms;
+            for (double b : opts.beatTimestamps) {
+                if (b < 0.0 || b > motDur + 0.2)
+                    continue;
+                beatTerms << QString("max(0,1-abs(t-%1)/0.14)").arg(b, 0, 'f', 3);
+                if (beatTerms.size() >= 48)
+                    break;
+            }
             linear << "scale=w='trunc(iw*1.10/2)*2':h='trunc(ih*1.10/2)*2'";
-            linear << "crop=w='trunc(iw/1.10/2)*2':h='trunc(ih/1.10/2)*2':"
-                      "x='(iw-ow)/2+sin(t*19)*(iw-ow)*0.32':y='(ih-oh)/2+cos(t*15)*(ih-oh)*0.32'";
+            if (!beatTerms.isEmpty()) {
+                const QString env = QString("(0.14+0.26*min(1,%1))").arg(beatTerms.join("+"));
+                linear << QString("crop=w='trunc(iw/1.10/2)*2':h='trunc(ih/1.10/2)*2':"
+                                  "x='(iw-ow)/2+sin(t*19)*(iw-ow)*%1':y='(ih-oh)/2+cos(t*15)*(ih-oh)*%1'")
+                              .arg(env);
+            } else {
+                linear << "crop=w='trunc(iw/1.10/2)*2':h='trunc(ih/1.10/2)*2':"
+                          "x='(iw-ow)/2+sin(t*19)*(iw-ow)*0.32':y='(ih-oh)/2+cos(t*15)*(ih-oh)*0.32'";
+            }
         } else if (opts.cameraMotion == "pulse") {
-            linear << QString("scale=w='max(%1,trunc(iw*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':"
-                              "h='max(%2,trunc(ih*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':eval=frame")
-                          .arg(workW).arg(workH);
+            QStringList beatTerms;
+            for (double b : opts.beatTimestamps) {
+                if (b < 0.0 || b > motDur + 0.2)
+                    continue;
+                beatTerms << QString("max(0,1-abs(t-%1)/0.14)").arg(b, 0, 'f', 3);
+                if (beatTerms.size() >= 48)
+                    break;
+            }
+            if (!beatTerms.isEmpty()) {
+                const QString pulseFactor = QString("1.0+0.09*min(1,%1)").arg(beatTerms.join("+"));
+                linear << QString("scale=w='max(%1,trunc(iw*(%3)/2)*2)':"
+                                  "h='max(%2,trunc(ih*(%3)/2)*2)':eval=frame")
+                              .arg(workW).arg(workH).arg(pulseFactor);
+            } else {
+                linear << QString("scale=w='max(%1,trunc(iw*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':"
+                                  "h='max(%2,trunc(ih*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':eval=frame")
+                              .arg(workW).arg(workH);
+            }
             linear << QString("crop=w=%1:h=%2:x='(iw-ow)/2':y='(ih-oh)/2'").arg(workW).arg(workH);
         }
     }
@@ -6043,6 +6178,7 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
     opts.transitionSfxPath = m_transitionSfxPath;
     opts.sfxVolume = m_sfxVolume;
     opts.sfxHits = m_sfxHits;
+    opts.beatTimestamps = m_beatTimestamps;
 
     opts.audioPath = m_audioPath;
     opts.tempOutputPath = tempOutputPath;
@@ -6846,6 +6982,8 @@ void Backend::clearAll() {
     m_sfxVolume = 0.75;
     m_sfxHits.clear();
     m_beatTimestamps.clear();
+    m_estimatedBpm = 0;
+    m_beatsPerCut = 1;
     m_detectingBeats = false;
     m_videoPath.clear();
     m_videoDuration = 0.0;

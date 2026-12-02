@@ -9,7 +9,7 @@ description: >
 
 # Dub CLI
 
-Dub is a native Omarchy video editor and audio swapper with full headless CLI support. Every command supports `--json` and exits `0` on success or `1` with errors on stderr. Originals are never modified; outputs are written atomically.
+Dub is a native Omarchy video editor, photo montage maker, and audio swapper with full headless CLI support. Every command supports `--json` and exits `0` on success or `1` with errors on stderr. Originals are never modified; outputs are written atomically.
 
 ## Commands
 

@@ -4,7 +4,7 @@
         <file alias="WaveformScrubber.qml">WaveformScrubber.qml</file>
         <file alias="VideoPreviewCanvas.qml">VideoPreviewCanvas.qml</file>
         <file alias="LibraryDrawer.qml">LibraryDrawer.qml</file>
-        <file alias="EditDrawer.qml">EditDrawer.qml</file>
+        <file alias="EditorInspector.qml">EditorInspector.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
         <file alias="skill/SKILL.md">skill/SKILL.md</file>

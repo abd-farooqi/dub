@@ -6,10 +6,10 @@ import QtMultimedia
 
 ApplicationWindow {
     id: win
-    width: 1080
-    height: 740
-    minimumWidth: 860
-    minimumHeight: 650
+    width: 1180
+    height: 780
+    minimumWidth: 960
+    minimumHeight: 690
     visible: true
     title: qsTr("Dub")
     color: "#0e0e10"
@@ -20,7 +20,6 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool libraryOpen: false
-    property bool editDrawerOpen: false
     property bool urlDialogOpen: false
     property string urlDialogTarget: "video"
     property bool bookmarkDialogOpen: false
@@ -33,10 +32,12 @@ ApplicationWindow {
     property real previewPositionSec: 0.0
     property bool compareHold: false
     property bool compareToggle: false
+    property string lastAudioPath: ""
+    Component.onCompleted: lastAudioPath = backend.audioPath
     readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode && !fxRegionMode
     readonly property bool usingRenderedPreview: backend.previewCacheReady && !comparingOriginal && !maskMode && !fxRegionMode
 
-    property bool modalOpen: helpVisible || libraryOpen || editDrawerOpen || urlDialogOpen || bookmarkDialogOpen
+    property bool modalOpen: helpVisible || libraryOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
                                   audioPreview.playbackState === MediaPlayer.PlayingState
 
@@ -283,6 +284,12 @@ ApplicationWindow {
         function onStateChanged() {
             if (backend.exporting || (!backend.hasVideo && !backend.hasAudio))
                 win.stopPreview()
+            if (backend.audioPath !== win.lastAudioPath) {
+                var addedAudio = backend.audioPath !== ""
+                win.lastAudioPath = backend.audioPath
+                if (addedAudio)
+                    inspector.selectTab(1)
+            }
             if (!backend.hasVideo) {
                 win.maskMode = false
                 win.selectedMaskId = ""
@@ -346,7 +353,6 @@ ApplicationWindow {
             if (win.helpVisible) win.helpVisible = false
             else if (win.urlDialogOpen) win.urlDialogOpen = false
             else if (win.bookmarkDialogOpen) win.bookmarkDialogOpen = false
-            else if (win.editDrawerOpen) win.editDrawerOpen = false
             else if (win.libraryOpen) win.libraryOpen = false
             else if (win.maskMode) { win.maskMode = false; win.selectedMaskId = "" }
             else if (win.fxRegionMode) { win.fxRegionMode = false; win.selectedFxLayerId = "" }
@@ -357,7 +363,7 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) { win.stopPreview(); Qt.quit() } } }
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.pickVideo() } }
-    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.pickAudio() } }
+    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) { inspector.selectTab(1); backend.pickAudio() } } }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.loadLatestDownload() } }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.togglePreview() } }
     Shortcut {
@@ -396,9 +402,10 @@ ApplicationWindow {
                 win.toggleFxRegionMode()
         }
     }
-    Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.libraryOpen = false; win.editDrawerOpen = !win.editDrawerOpen } } }
+    Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) inspector.cycleTab(1) } }
+    Shortcut { sequence: "Shift+E"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) inspector.cycleTab(-1) } }
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
-    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.editDrawerOpen = false; win.libraryOpen = !win.libraryOpen } } }
+    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) win.libraryOpen = !win.libraryOpen } }
     Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.openUrlDialog(backend.hasVideo ? "audio" : "video") } }
     Shortcut { sequence: "G"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode && !win.fxRegionMode) win.safeZonesVisible = !win.safeZonesVisible } }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !backend.exporting) backend.saveCurrentFrame(win.currentFrameTimestamp()) } }
@@ -443,7 +450,7 @@ ApplicationWindow {
                         color: "#f4f4f6"
                     }
                     Label {
-                        text: qsTr("Instant video edits & audio swapping")
+                        text: qsTr("Video editor, photo montages & audio swapper")
                         font.pixelSize: 12
                         color: "#8e8e98"
                     }
@@ -455,10 +462,7 @@ ApplicationWindow {
                     text: qsTr("Library")
                     flat: true
                     enabled: !backend.exporting
-                    onClicked: {
-                        win.editDrawerOpen = false
-                        win.libraryOpen = true
-                    }
+                    onClicked: win.libraryOpen = true
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Saved audio timestamps & pinned folder (S)")
                 }
@@ -558,22 +562,24 @@ ApplicationWindow {
                 }
             }
 
-            // Main two-pane workspace
+            // Main two-pane Editor Studio workspace (60% Canvas / 40% Tabbed Inspector)
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 16
+                spacing: 14
 
-                // LEFT CARD: Target Video
+                // LEFT PANE: Primary Canvas Stage & Media Strip (~60% width)
                 Rectangle {
                     id: videoCard
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 1
+                    Layout.preferredWidth: 60
+                    Layout.minimumWidth: 480
                     radius: theme.radius
                     color: "#151519"
                     border.width: videoDrop.containsDrag ? 2 : 1
                     border.color: videoDrop.containsDrag ? theme.accent : "#27272f"
+                    clip: true
 
                     DropArea {
                         id: videoDrop
@@ -590,18 +596,18 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 16
+                        anchors.margins: 14
                         spacing: 10
 
-                        // Video header + badges
+                        // Canvas header + badges
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
 
                             Label {
                                 text: backend.hasPhotos
-                                    ? qsTr("1. PHOTO MONTAGE")
-                                    : qsTr("1. TARGET VIDEO / PHOTOS")
+                                    ? qsTr("PHOTO MONTAGE")
+                                    : qsTr("CANVAS")
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
                                 font.letterSpacing: 0.8
@@ -655,7 +661,7 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty video state
+                        // Empty canvas state
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -663,13 +669,13 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: Math.min(parent.width - 24, 300)
-                                spacing: 10
+                                width: Math.min(parent.width - 32, 380)
+                                spacing: 11
 
                                 Rectangle {
                                     Layout.alignment: Qt.AlignHCenter
-                                    width: 54
-                                    height: 54
+                                    width: 58
+                                    height: 58
                                     radius: Math.min(12, theme.radius + 4)
                                     color: "#1f1f26"
                                     border.color: "#2e2e38"
@@ -686,9 +692,9 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
                                     text: qsTr("Drop video or photos here")
-                                    font.pixelSize: 15
+                                    font.pixelSize: 16
                                     font.weight: Font.Medium
-                                    color: "#e6e6eb"
+                                    color: "#f0f0f5"
                                 }
 
                                 Label {
@@ -696,7 +702,7 @@ ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     text: qsTr("Edit videos, build beat-synced photo montages with viral transitions, or swap audio.")
                                     font.pixelSize: 12
-                                    color: "#7f7f8a"
+                                    color: "#868692"
                                     wrapMode: Text.WordWrap
                                 }
 
@@ -734,6 +740,16 @@ ApplicationWindow {
                                         onClicked: win.openUrlDialog("video")
                                     }
                                 }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 6
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("Shortcuts: V media · A audio · S library · E switch tab · ? help")
+                                    font.pixelSize: 11
+                                    color: "#6a6a76"
+                                    wrapMode: Text.WordWrap
+                                }
                             }
                         }
 
@@ -748,7 +764,7 @@ ApplicationWindow {
                                 id: videoCanvas
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumHeight: (backend.clipCount > 1 || backend.hasPhotos) ? 128 : 175
+                                Layout.minimumHeight: (backend.clipCount > 1 || backend.hasPhotos) ? 105 : 165
                                 thumbUrl: backend.videoThumbUrl
                                 previewThumbUrl: backend.previewThumbUrl
                                 previewCacheReady: backend.previewCacheReady
@@ -1661,40 +1677,9 @@ ApplicationWindow {
                                 }
 
                                 Item { Layout.fillWidth: true }
-
-                                Button {
-                                    id: editDrawerBtn
-                                    text: backend.activeEditCount > 0
-                                        ? qsTr("Effects (%1)").arg(backend.activeEditCount)
-                                        : qsTr("Effects")
-                                    enabled: !backend.exporting
-                                    implicitHeight: 32
-                                    leftPadding: 10
-                                    rightPadding: 10
-                                    onClicked: {
-                                        win.libraryOpen = false
-                                        win.editDrawerOpen = true
-                                    }
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Recipes, color, visual FX, motion, audio FX & text (E)")
-                                    contentItem: Label {
-                                        text: editDrawerBtn.text
-                                        font.pixelSize: 12
-                                        font.weight: backend.activeEditCount > 0 ? Font.DemiBold : Font.Normal
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        color: backend.activeEditCount > 0 ? theme.accent : "#d6d6de"
-                                    }
-                                    background: Rectangle {
-                                        radius: Math.min(4, theme.radius)
-                                        color: editDrawerBtn.hovered ? "#252530" : "#1d1d25"
-                                        border.color: backend.activeEditCount > 0 ? theme.accent : "#32323e"
-                                        border.width: 1
-                                    }
-                                }
                             }
 
-                            // Compact active-edit chips (click any chip to jump directly to its Edit Drawer tab)
+                            // Compact active-edit chips (click any chip to jump directly to its Inspector tab)
                             Flow {
                                 id: activeChipsFlow
                                 Layout.fillWidth: true
@@ -1707,14 +1692,14 @@ ApplicationWindow {
                                         var spdStr = Number(backend.playbackSpeed.toFixed(2)) + "×"
                                         if (backend.playbackSpeed < 0.99 && backend.smoothSlowMo !== "off")
                                             spdStr += backend.smoothSlowMo === "optical" ? " · " + qsTr("Flow") : " · 60fps"
-                                        list.push({ label: spdStr, tab: 3 })
+                                        list.push({ label: spdStr, tab: 4 })
                                     }
                                     if (backend.speedRampEnabled)
-                                        list.push({ label: qsTr("Ramp %1×").arg(Number(backend.rampSpeed.toFixed(2))), tab: 3 })
+                                        list.push({ label: qsTr("Ramp %1×").arg(Number(backend.rampSpeed.toFixed(2))), tab: 4 })
                                     if (backend.zoomLevel > 1.01)
-                                        list.push({ label: qsTr("Zoom %1×").arg(Number(backend.zoomLevel.toFixed(2))), tab: 3 })
+                                        list.push({ label: qsTr("Zoom %1×").arg(Number(backend.zoomLevel.toFixed(2))), tab: 4 })
                                     if (backend.cameraMotion !== "none")
-                                        list.push({ label: qsTr("Motion"), tab: 3 })
+                                        list.push({ label: qsTr("Motion"), tab: 4 })
                                     if (backend.clipCount >= 2 && backend.clipTransition !== "cut") {
                                         var trNames = {
                                             "crossfade": qsTr("Crossfade"), "flash": qsTr("Flash"),
@@ -1722,25 +1707,25 @@ ApplicationWindow {
                                             "whip_left": qsTr("Whip Left"), "whip_right": qsTr("Whip Right"),
                                             "glitch": qsTr("Glitch")
                                         }
-                                        list.push({ label: trNames[backend.clipTransition] || backend.clipTransition, tab: 3 })
+                                        list.push({ label: trNames[backend.clipTransition] || backend.clipTransition, tab: 4 })
                                     }
                                     if (backend.hasPhotos && backend.photoMotion !== "none") {
                                         var pmNames = {
                                             "ken_burns": qsTr("Ken Burns"), "zoom_punch": qsTr("Zoom Punch"),
                                             "alternating_pan": qsTr("Alt Pan")
                                         }
-                                        list.push({ label: pmNames[backend.photoMotion] || backend.photoMotion, tab: 3 })
+                                        list.push({ label: pmNames[backend.photoMotion] || backend.photoMotion, tab: 4 })
                                     }
                                     if (backend.clipCount >= 2 && backend.transitionSfx !== "none")
-                                        list.push({ label: qsTr("Cut SFX"), tab: 4 })
+                                        list.push({ label: qsTr("Cut SFX"), tab: 1 })
                                     if (backend.sfxHits.length > 0)
-                                        list.push({ label: qsTr("SFX (%1)").arg(backend.sfxHits.length), tab: 4 })
+                                        list.push({ label: qsTr("SFX (%1)").arg(backend.sfxHits.length), tab: 1 })
                                     if (backend.aspectRatio !== "original")
-                                        list.push({ label: backend.reframeMode === "blur" ? qsTr("%1 Blur").arg(backend.aspectRatio) : backend.aspectRatio, tab: 3 })
+                                        list.push({ label: backend.reframeMode === "blur" ? qsTr("%1 Blur").arg(backend.aspectRatio) : backend.aspectRatio, tab: 4 })
                                     if (backend.flipHorizontal)
-                                        list.push({ label: qsTr("Flip"), tab: 3 })
+                                        list.push({ label: qsTr("Flip"), tab: 4 })
                                     if (backend.rotateDegrees !== 0)
-                                        list.push({ label: backend.rotateDegrees + "°", tab: 3 })
+                                        list.push({ label: backend.rotateDegrees + "°", tab: 4 })
                                     if (backend.colorPreset !== "none") {
                                         var presets = {
                                             "warm": qsTr("Warm"), "moody": qsTr("Moody"), "vivid": qsTr("Vivid"),
@@ -1748,55 +1733,55 @@ ApplicationWindow {
                                             "vintage": qsTr("Vintage"), "cyberpunk": qsTr("Cyberpunk"), "noir": qsTr("Noir"),
                                             "sepia": qsTr("Sepia"), "pastel": qsTr("Pastel"), "golden": qsTr("Golden Hour")
                                         }
-                                        list.push({ label: presets[backend.colorPreset] || backend.colorPreset, tab: 1 })
+                                        list.push({ label: presets[backend.colorPreset] || backend.colorPreset, tab: 2 })
                                     }
                                     if (backend.vignette)
-                                        list.push({ label: qsTr("Vignette"), tab: 1 })
+                                        list.push({ label: qsTr("Vignette"), tab: 2 })
                                     if (Math.abs(backend.colorBrightness) > 0.005 || Math.abs(backend.colorContrast) > 0.005 ||
                                         Math.abs(backend.colorSaturation) > 0.005 || Math.abs(backend.colorWarmth) > 0.005 ||
                                         Math.abs(backend.colorGamma) > 0.005 || Math.abs(backend.sharpenAmount) > 0.01)
-                                        list.push({ label: qsTr("Color"), tab: 1 })
+                                        list.push({ label: qsTr("Color"), tab: 2 })
                                     if (backend.lutPath !== "")
-                                        list.push({ label: "LUT", tab: 1 })
+                                        list.push({ label: "LUT", tab: 2 })
                                     if (backend.videoEffect !== "none") {
                                         var fxNames = {
                                             "vhs": "VHS", "glitch": qsTr("Glitch"), "dreamy": qsTr("Dreamy"),
                                             "pixel": qsTr("Pixel"), "sketch": qsTr("Sketch"), "trails": qsTr("Trails"),
                                             "mirror": qsTr("Mirror"), "negative": qsTr("Invert")
                                         }
-                                        list.push({ label: fxNames[backend.videoEffect] || backend.videoEffect, tab: 2 })
+                                        list.push({ label: fxNames[backend.videoEffect] || backend.videoEffect, tab: 3 })
                                     }
                                     if (backend.effectLayers.length > 0)
-                                        list.push({ label: qsTr("FX Layers (%1)").arg(backend.effectLayers.length), tab: 2 })
-                                    if (backend.filmGrain > 0.01) list.push({ label: qsTr("Grain"), tab: 2 })
-                                    if (backend.chromaShift > 0.01) list.push({ label: qsTr("RGB Shift"), tab: 2 })
-                                    if (backend.bloomAmount > 0.01) list.push({ label: qsTr("Bloom"), tab: 2 })
-                                    if (backend.blurAmount > 0.01) list.push({ label: qsTr("Blur"), tab: 2 })
-                                    if (backend.cinemaBars) list.push({ label: qsTr("2.35:1 Bars"), tab: 2 })
-                                    if (backend.frameStyle !== "none") list.push({ label: qsTr("Frame"), tab: 2 })
-                                    if (backend.removeSilence) list.push({ label: qsTr("Jump-Cut"), tab: 4 })
-                                    if (backend.cleanSpeech) list.push({ label: qsTr("Clean Speech"), tab: 4 })
-                                    if (backend.autoDuck) list.push({ label: qsTr("Auto-Duck"), tab: 4 })
+                                        list.push({ label: qsTr("FX Layers (%1)").arg(backend.effectLayers.length), tab: 3 })
+                                    if (backend.filmGrain > 0.01) list.push({ label: qsTr("Grain"), tab: 3 })
+                                    if (backend.chromaShift > 0.01) list.push({ label: qsTr("RGB Shift"), tab: 3 })
+                                    if (backend.bloomAmount > 0.01) list.push({ label: qsTr("Bloom"), tab: 3 })
+                                    if (backend.blurAmount > 0.01) list.push({ label: qsTr("Blur"), tab: 3 })
+                                    if (backend.cinemaBars) list.push({ label: qsTr("2.35:1 Bars"), tab: 3 })
+                                    if (backend.frameStyle !== "none") list.push({ label: qsTr("Frame"), tab: 3 })
+                                    if (backend.removeSilence) list.push({ label: qsTr("Jump-Cut"), tab: 1 })
+                                    if (backend.cleanSpeech) list.push({ label: qsTr("Clean Speech"), tab: 1 })
+                                    if (backend.autoDuck) list.push({ label: qsTr("Auto-Duck"), tab: 1 })
                                     if (backend.audioEffect !== "none") {
                                         var afxNames = {
                                             "reverb": qsTr("Reverb"), "hall": qsTr("Hall"), "slowed_reverb": qsTr("Slowed+Reverb"),
                                             "lofi": qsTr("Lo-Fi"), "telephone": qsTr("Phone"), "bass_boost": qsTr("Bass Boost"),
                                             "wide": qsTr("Wide"), "underwater": qsTr("Underwater"), "robot": qsTr("Flanger")
                                         }
-                                        list.push({ label: afxNames[backend.audioEffect] || backend.audioEffect, tab: 4 })
+                                        list.push({ label: afxNames[backend.audioEffect] || backend.audioEffect, tab: 1 })
                                     }
                                     if (backend.audioPitch !== 0)
-                                        list.push({ label: (backend.audioPitch > 0 ? "+" : "") + backend.audioPitch + "st", tab: 4 })
+                                        list.push({ label: (backend.audioPitch > 0 ? "+" : "") + backend.audioPitch + "st", tab: 1 })
                                     if (backend.videoFadeIn || backend.videoFadeOut)
-                                        list.push({ label: qsTr("Fade"), tab: 1 })
+                                        list.push({ label: qsTr("Fade"), tab: 2 })
                                     if (backend.playbackMode === "reverse")
-                                        list.push({ label: qsTr("Reverse"), tab: 3 })
+                                        list.push({ label: qsTr("Reverse"), tab: 4 })
                                     else if (backend.playbackMode === "boomerang")
-                                        list.push({ label: qsTr("Boomerang"), tab: 3 })
+                                        list.push({ label: qsTr("Boomerang"), tab: 4 })
                                     if (backend.freezeStartSec > 0.01 || backend.freezeEndSec > 0.01)
-                                        list.push({ label: qsTr("Freeze"), tab: 3 })
+                                        list.push({ label: qsTr("Freeze"), tab: 4 })
                                     if (backend.stabilizeVideo)
-                                        list.push({ label: qsTr("Stab"), tab: 3 })
+                                        list.push({ label: qsTr("Stab"), tab: 4 })
                                     if (backend.overlayText.trim() !== "")
                                         list.push({ label: qsTr("Text"), tab: 5 })
                                     if (backend.subtitlePath !== "")
@@ -1833,8 +1818,7 @@ ApplicationWindow {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 win.libraryOpen = false
-                                                editDrawer.activeTab = modelData.tab
-                                                win.editDrawerOpen = true
+                                                inspector.selectTab(modelData.tab)
                                             }
                                         }
                                     }
@@ -2009,6 +1993,14 @@ ApplicationWindow {
 
                                         Item { Layout.fillWidth: true }
 
+                                        Label {
+                                            visible: backend.estimatedBpm > 0
+                                            text: qsTr("%1 BPM").arg(backend.estimatedBpm)
+                                            font.pixelSize: 10
+                                            font.family: "monospace"
+                                            color: "#9a9aa6"
+                                        }
+
                                         Button {
                                             id: beatSyncBtn
                                             visible: backend.clipCount > 1
@@ -2149,12 +2141,25 @@ ApplicationWindow {
                                         model: backend.clips
 
                                         delegate: Rectangle {
+                                            id: clipTile
+                                            property real clipStart: modelData.startSec !== undefined ? modelData.startSec : 0
+                                            property bool isActiveClip: backend.clipCount > 1 &&
+                                                                        win.previewPositionSec >= clipStart - 0.02 &&
+                                                                        win.previewPositionSec < clipStart + Math.max(0.1, modelData.duration)
                                             height: 40
                                             width: Math.min(205, Math.max(122, clipChipRow.implicitWidth + 12))
                                             radius: Math.min(4, theme.radius)
-                                            color: "#1a1a22"
-                                            border.color: modelData.isImage ? "#323242" : "#282834"
+                                            color: isActiveClip ? "#22211a" : (clipTileHover.containsMouse ? "#20202a" : "#1a1a22")
+                                            border.color: isActiveClip ? theme.accent : (modelData.isImage ? "#323242" : "#282834")
                                             border.width: 1
+
+                                            MouseArea {
+                                                id: clipTileHover
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.seekVideoTo(clipTile.clipStart)
+                                            }
 
                                             RowLayout {
                                                 id: clipChipRow
@@ -2276,613 +2281,32 @@ ApplicationWindow {
                     }
                 }
 
-                // RIGHT CARD: Audio Source & Mix
-                Rectangle {
-                    id: audioCard
+                // RIGHT PANE: Docked Tabbed Studio Inspector (~40% width)
+                EditorInspector {
+                    id: inspector
+                    objectName: "editorInspector"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.preferredWidth: 1
-                    radius: theme.radius
-                    color: "#151519"
-                    border.width: audioDrop.containsDrag ? 2 : 1
-                    border.color: audioDrop.containsDrag ? theme.accent : "#27272f"
-
-                    DropArea {
-                        id: audioDrop
-                        anchors.fill: parent
-                        onDropped: function(drop) {
-                            if (drop.hasUrls && drop.urls.length > 0)
-                                backend.setAudioPath(drop.urls[0].toString())
-                        }
+                    Layout.preferredWidth: 40
+                    Layout.minimumWidth: 380
+                    Layout.maximumWidth: 510
+                    currentPlayheadSec: win.currentFrameTimestamp()
+                    selectedFxLayerId: win.selectedFxLayerId
+                    audioPreviewPosSec: audioPreview.playbackState === MediaPlayer.PlayingState
+                        ? (audioPreview.position / 1000.0) : -1.0
+                    previewPlaying: win.previewPlaying
+                    Component.onCompleted: activeTab = backend.hasAudio ? 1 : 0
+                    onDrawFxRegionRequested: {
+                        if (!win.fxRegionMode)
+                            win.toggleFxRegionMode()
                     }
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 10
-
-                        // Audio header + loop badge
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-
-                            Label {
-                                text: qsTr("2. NEW AUDIO SOURCE")
-                                font.pixelSize: 11
-                                font.weight: Font.Bold
-                                font.letterSpacing: 0.8
-                                color: "#8e8e98"
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            Rectangle {
-                                visible: backend.hasVideo && !backend.hasAudio
-                                radius: Math.min(4, theme.radius)
-                                color: "#1d1d25"
-                                implicitWidth: optAudioTag.implicitWidth + 12
-                                implicitHeight: 22
-                                Label {
-                                    id: optAudioTag
-                                    anchors.centerIn: parent
-                                    text: qsTr("Optional")
-                                    font.pixelSize: 11
-                                    color: "#8e8e98"
-                                }
-                            }
-
-                            Rectangle {
-                                visible: backend.hasAudio && backend.hasVideo && backend.audioDuration > 0 &&
-                                         (backend.audioDuration - backend.audioStart) < backend.effectiveDuration
-                                radius: Math.min(4, theme.radius)
-                                color: "#1d2430"
-                                implicitWidth: loopTag.implicitWidth + 12
-                                implicitHeight: 22
-                                Label {
-                                    id: loopTag
-                                    anchors.centerIn: parent
-                                    text: qsTr("Loops to fit")
-                                    font.pixelSize: 11
-                                    color: theme.accent
-                                }
-                            }
-                        }
-
-                        // Empty audio state (+ compact Original Audio Polish strip when video has audio)
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            visible: !backend.hasAudio
-                            spacing: 10
-
-                            Item {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-
-                                ColumnLayout {
-                                    anchors.centerIn: parent
-                                    width: Math.min(parent.width - 24, 300)
-                                    spacing: 10
-
-                                    Rectangle {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        width: 54
-                                        height: 54
-                                        radius: Math.min(12, theme.radius + 4)
-                                        color: "#1f1f26"
-                                        border.color: "#2e2e38"
-                                        border.width: 1
-                                        Label {
-                                            anchors.centerIn: parent
-                                            text: "♫"
-                                            font.pixelSize: 24
-                                            color: theme.accent
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        horizontalAlignment: Text.AlignHCenter
-                                        text: qsTr("Drop a video or audio file")
-                                        font.pixelSize: 15
-                                        font.weight: Font.Medium
-                                        color: "#e6e6eb"
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        horizontalAlignment: Text.AlignHCenter
-                                        text: qsTr("Optional — leave empty to export video edits with original audio, or drop a track to swap/mix.")
-                                        font.pixelSize: 12
-                                        color: "#7f7f8a"
-                                        wrapMode: Text.WordWrap
-                                    }
-
-                                    RowLayout {
-                                        Layout.alignment: Qt.AlignHCenter
-                                        Layout.topMargin: 4
-                                        spacing: 6
-
-                                        Button {
-                                            id: chooseAudioBtn
-                                            text: qsTr("Choose Audio")
-                                            enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
-                                            onClicked: backend.pickAudio()
-                                            leftPadding: 14
-                                            rightPadding: 14
-                                            background: Rectangle {
-                                                radius: theme.radius
-                                                color: chooseAudioBtn.down ? "#2f2f3b" : chooseAudioBtn.hovered ? "#282832" : "#21212a"
-                                                border.color: "#343440"
-                                                border.width: 1
-                                            }
-                                        }
-
-                                        Button {
-                                            text: qsTr("Library")
-                                            flat: true
-                                            enabled: !backend.exporting
-                                            onClicked: win.libraryOpen = true
-                                        }
-
-                                        Button {
-                                            text: qsTr("URL")
-                                            flat: true
-                                            enabled: !backend.exporting && !backend.downloading
-                                            onClicked: win.openUrlDialog("audio")
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Video-only Original Audio Polish quick toggles
-                            Rectangle {
-                                visible: backend.hasVideo && backend.videoHasAudio
-                                Layout.fillWidth: true
-                                implicitHeight: origAudioPolishCol.implicitHeight + 18
-                                radius: Math.min(6, theme.radius)
-                                color: "#111116"
-                                border.color: "#25252f"
-                                border.width: 1
-
-                                ColumnLayout {
-                                    id: origAudioPolishCol
-                                    anchors.fill: parent
-                                    anchors.margins: 9
-                                    spacing: 4
-
-                                    Label {
-                                        text: qsTr("ORIGINAL AUDIO POLISH")
-                                        font.pixelSize: 10
-                                        font.weight: Font.Bold
-                                        font.letterSpacing: 0.7
-                                        color: "#8e8e98"
-                                    }
-
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-
-                                        CheckBox {
-                                            text: qsTr("Clean speech")
-                                            checked: backend.cleanSpeech
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.cleanSpeech = checked
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Strip room hiss/hum and level speaking volume")
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Remove silences")
-                                            checked: backend.removeSilence
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.removeSilence = checked
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Detect & auto jump-cut dead air pauses")
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Normalize (-14 LUFS)")
-                                            checked: backend.normalizeLoudness
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.normalizeLoudness = checked
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Fade out")
-                                            checked: backend.fadeOut
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.fadeOut = checked
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        visible: backend.removeSilence && (backend.silenceAnalyzed || backend.detectingSilence)
-                                        text: {
-                                            var _ = translator.language
-                                            if (backend.detectingSilence)
-                                                return qsTr("Scanning audio for silent pauses…")
-                                            if (backend.silencePauseCount > 0)
-                                                return qsTr("Found %n pause(s) — cuts %1s", "", backend.silencePauseCount)
-                                                    .arg(backend.silenceSavedSec.toLocaleString(Qt.locale(), 'f', 1))
-                                            return qsTr("No long silences detected")
-                                        }
-                                        font.pixelSize: 11
-                                        color: backend.silencePauseCount > 0 ? theme.accent : "#8e8e98"
-                                    }
-                                }
-                            }
-                        }
-
-                        // Loaded audio state
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            visible: backend.hasAudio
-                            spacing: 10
-
-                            // Audio file badge
-                            Rectangle {
-                                Layout.fillWidth: true
-                                radius: Math.min(6, theme.radius)
-                                color: "#1c1c22"
-                                border.color: "#2a2a33"
-                                border.width: 1
-                                implicitHeight: audioMetaRow.implicitHeight + 18
-
-                                RowLayout {
-                                    id: audioMetaRow
-                                    anchors.fill: parent
-                                    anchors.margins: 9
-                                    spacing: 8
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: backend.audioName
-                                            font.pixelSize: 13
-                                            font.weight: Font.Medium
-                                            color: "#f4f4f6"
-                                            elide: Text.ElideMiddle
-                                        }
-                                        Label {
-                                            text: (backend.audioInfo !== "" ? backend.audioInfo + "  ·  " : "") +
-                                                  backend.formatTime(backend.audioDuration)
-                                            font.pixelSize: 11
-                                            color: "#8e8e98"
-                                        }
-                                    }
-
-                                    Button {
-                                        text: qsTr("★ Save")
-                                        flat: true
-                                        enabled: !backend.exporting
-                                        onClicked: win.openBookmarkDialog()
-                                        ToolTip.visible: hovered
-                                        ToolTip.text: qsTr("Bookmark audio & start timestamp (B)")
-                                    }
-
-                                    Button {
-                                        text: qsTr("Change")
-                                        flat: true
-                                        enabled: !backend.exporting && !backend.downloading
-                                        onClicked: backend.pickAudio()
-                                    }
-                                }
-                            }
-
-                            // Interactive Waveform Scrubber
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 6
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        text: qsTr("Start offset")
-                                        font.pixelSize: 12
-                                        color: "#b4b4be"
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    Label {
-                                        text: {
-                                            var _ = translator.language
-                                            var startStr = backend.formatTime(backend.audioStart)
-                                            if (backend.hasVideo && backend.effectiveDuration > 0) {
-                                                var endSec = Math.min(backend.audioDuration, backend.audioStart + backend.effectiveDuration)
-                                                return qsTr("%1 → %2").arg(startStr).arg(backend.formatTime(endSec))
-                                            }
-                                            return startStr
-                                        }
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                        color: theme.accent
-                                    }
-                                }
-
-                                WaveformScrubber {
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 66
-                                    peaks: backend.audioPeaks
-                                    loading: backend.waveformLoading
-                                    duration: backend.audioDuration
-                                    startOffset: backend.audioStart
-                                    windowDuration: backend.hasVideo ? backend.effectiveDuration : 0
-                                    playheadSeconds: audioPreview.playbackState === MediaPlayer.PlayingState
-                                        ? (audioPreview.position / 1000.0) : -1
-                                    interactive: !backend.exporting
-                                    accentColor: theme.accent
-                                    onScrubTo: function(sec) { backend.audioStart = sec }
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    TextField {
-                                        id: startInput
-                                        Layout.preferredWidth: 78
-                                        implicitHeight: 40
-                                        topPadding: 6
-                                        bottomPadding: 6
-                                        placeholderText: qsTr("Start")
-                                        text: backend.formatTime(backend.audioStart)
-                                        enabled: !backend.exporting
-                                        onAccepted: {
-                                            backend.setAudioStartFromText(text)
-                                            focus = false
-                                        }
-                                        onEditingFinished: backend.setAudioStartFromText(text)
-                                    }
-
-                                    Button {
-                                        text: "-1s"
-                                        flat: true
-                                        implicitHeight: 34
-                                        leftPadding: 8
-                                        rightPadding: 8
-                                        enabled: !backend.exporting && backend.audioStart > 0
-                                        onClicked: backend.nudgeAudioStart(-1)
-                                    }
-
-                                    Button {
-                                        text: "+1s"
-                                        flat: true
-                                        implicitHeight: 34
-                                        leftPadding: 8
-                                        rightPadding: 8
-                                        enabled: !backend.exporting
-                                        onClicked: backend.nudgeAudioStart(1)
-                                    }
-
-                                    Item { Layout.fillWidth: true }
-
-                                    Button {
-                                        text: win.previewPlaying ? qsTr("Stop") : qsTr("Preview")
-                                        flat: true
-                                        implicitHeight: 34
-                                        enabled: !backend.exporting
-                                        onClicked: win.togglePreview()
-                                        ToolTip.visible: hovered
-                                        ToolTip.text: qsTr("Synced video & audio preview (P)")
-                                    }
-                                }
-                            }
-
-                            // Audio Mix, Fade, Loudness & AI Vocal Isolation panel
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.minimumHeight: mixCol.implicitHeight + 20
-                                radius: Math.min(6, theme.radius)
-                                color: "#111116"
-                                border.color: "#25252f"
-                                border.width: 1
-
-                                ColumnLayout {
-                                    id: mixCol
-                                    anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 6
-
-                                    // Original video audio level
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Label {
-                                            Layout.preferredWidth: 74
-                                            text: qsTr("Original")
-                                            font.pixelSize: 12
-                                            color: (backend.hasVideo && !backend.videoHasAudio) ? "#5e5e6a" : "#b4b4be"
-                                        }
-
-                                        Slider {
-                                            Layout.fillWidth: true
-                                            implicitHeight: 28
-                                            from: 0.0
-                                            to: 1.0
-                                            value: backend.originalVolume
-                                            enabled: !backend.exporting && (!backend.hasVideo || backend.videoHasAudio)
-                                            onMoved: backend.originalVolume = value
-                                        }
-
-                                        Label {
-                                            Layout.preferredWidth: 46
-                                            horizontalAlignment: Text.AlignRight
-                                            text: {
-                                                var _ = translator.language
-                                                return backend.originalVolume <= 0.001
-                                                    ? qsTr("Muted")
-                                                    : qsTr("%1%").arg(Math.round(backend.originalVolume * 100))
-                                            }
-                                            font.pixelSize: 11
-                                            font.family: "monospace"
-                                            color: backend.originalVolume > 0.001 ? theme.accent : "#7a7a86"
-                                        }
-                                    }
-
-                                    // New audio level (0–150%)
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Label {
-                                            Layout.preferredWidth: 74
-                                            text: qsTr("New audio")
-                                            font.pixelSize: 12
-                                            color: "#b4b4be"
-                                        }
-
-                                        Slider {
-                                            Layout.fillWidth: true
-                                            implicitHeight: 28
-                                            from: 0.0
-                                            to: 1.5
-                                            value: backend.newAudioVolume
-                                            enabled: !backend.exporting
-                                            onMoved: backend.newAudioVolume = value
-                                        }
-
-                                        Label {
-                                            Layout.preferredWidth: 46
-                                            horizontalAlignment: Text.AlignRight
-                                            text: {
-                                                var _ = translator.language
-                                                return qsTr("%1%").arg(Math.round(backend.newAudioVolume * 100))
-                                            }
-                                            font.pixelSize: 11
-                                            font.family: "monospace"
-                                            color: "#d4d4dc"
-                                        }
-                                    }
-
-                                    // Fade in, Fade out, Normalize, Clean speech & Auto-duck toggles
-                                    Flow {
-                                        Layout.fillWidth: true
-                                        spacing: 6
-
-                                        CheckBox {
-                                            text: qsTr("Fade in")
-                                            checked: backend.fadeIn
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.fadeIn = checked
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Fade out")
-                                            checked: backend.fadeOut
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.fadeOut = checked
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Normalize (-14 LUFS)")
-                                            checked: backend.normalizeLoudness
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.normalizeLoudness = checked
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Clean speech")
-                                            checked: backend.cleanSpeech
-                                            enabled: !backend.exporting
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.cleanSpeech = checked
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Strip room hiss/hum and level speaking volume")
-                                        }
-
-                                        CheckBox {
-                                            text: qsTr("Auto-duck music")
-                                            checked: backend.autoDuck
-                                            enabled: !backend.exporting && (!backend.hasVideo || backend.videoHasAudio)
-                                            implicitHeight: 28
-                                            font.pixelSize: 12
-                                            onToggled: backend.autoDuck = checked
-                                            ToolTip.visible: hovered
-                                            ToolTip.text: qsTr("Smoothly lower music whenever speech is detected")
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        height: 1
-                                        color: "#22222c"
-                                    }
-
-                                    // AI Music Removal (Keep Speech)
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 8
-
-                                            CheckBox {
-                                                text: qsTr("Keep speech (AI remove music)")
-                                                checked: backend.isolateVocals
-                                                enabled: !backend.exporting && backend.vocalSeparatorAvailable && (!backend.hasVideo || backend.videoHasAudio)
-                                                implicitHeight: 30
-                                                font.pixelSize: 12
-                                                onToggled: backend.isolateVocals = checked
-                                            }
-
-                                            Item { Layout.fillWidth: true }
-
-                                            Rectangle {
-                                                visible: backend.vocalSeparatorAvailable
-                                                radius: Math.min(4, theme.radius)
-                                                color: "#1b2820"
-                                                implicitWidth: sepToolLbl.implicitWidth + 10
-                                                implicitHeight: 20
-                                                Label {
-                                                    id: sepToolLbl
-                                                    anchors.centerIn: parent
-                                                    text: backend.vocalSeparatorTool
-                                                    font.pixelSize: 10
-                                                    font.family: "monospace"
-                                                    color: "#86efac"
-                                                }
-                                            }
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            Layout.leftMargin: 32
-                                            visible: !backend.vocalSeparatorAvailable
-                                            text: qsTr("Not installed — run: uv tool install demucs")
-                                            font.pixelSize: 11
-                                            font.family: "monospace"
-                                            color: "#8f8f9c"
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-
-                                    Item { Layout.fillHeight: true }
-                                }
-                            }
-                        }
+                    onSelectFxLayerRequested: function(layerId) {
+                        win.selectedFxLayerId = layerId
                     }
+                    onOpenLibraryRequested: win.libraryOpen = true
+                    onOpenUrlAudioRequested: win.openUrlDialog("audio")
+                    onOpenBookmarkRequested: win.openBookmarkDialog()
+                    onTogglePreviewRequested: win.togglePreview()
                 }
             }
 
@@ -2933,8 +2357,8 @@ ApplicationWindow {
                             if (backend.canExport)
                                 return qsTr("Ready — press Space to save %1").arg(backend.defaultOutputName)
                             if (backend.hasVideo)
-                                return qsTr("Add a video edit (E) or choose an audio source to export")
-                            return qsTr("Select a target video to edit or swap its audio")
+                                return qsTr("Apply an edit from the inspector or add an audio track to export")
+                            return qsTr("Drop a video or photos to edit, build a montage, or swap audio")
                         }
                     }
 
@@ -3061,28 +2485,11 @@ ApplicationWindow {
             }
             onLoadBookmarkRequested: function(path, startSeconds) {
                 backend.loadAudioBookmark(path, startSeconds)
+                inspector.selectTab(1)
             }
             onLoadFileRequested: function(path) {
                 backend.setAudioPath(path)
-            }
-        }
-
-        // Slide-over Video Edits & Effects Drawer (E)
-        EditDrawer {
-            id: editDrawer
-            objectName: "editDrawer"
-            drawerOpen: win.editDrawerOpen
-            currentPlayheadSec: win.currentFrameTimestamp()
-            selectedFxLayerId: win.selectedFxLayerId
-            onCloseRequested: win.editDrawerOpen = false
-            onDrawFxRegionRequested: {
-                win.editDrawerOpen = false
-                if (!win.fxRegionMode)
-                    win.toggleFxRegionMode()
-            }
-            onSelectFxLayerRequested: function(layerId) {
-                win.selectedFxLayerId = layerId
-                win.editDrawerOpen = false
+                inspector.selectTab(1)
             }
         }
 
@@ -3387,14 +2794,14 @@ ApplicationWindow {
                                     { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
                                     { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
                                     { k: "F", d: qsTr("Draw pixel region & second range for targeted FX") },
-                                    { k: "E", d: qsTr("Toggle video edits & recipes drawer") },
+                                    { k: "E / Shift+E", d: qsTr("Cycle studio inspector tabs") },
                                     { k: "Ctrl+Z", d: qsTr("Undo edit (Ctrl+Shift+Z: redo)") },
                                     { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
                                     { k: "S", d: qsTr("Toggle saved audio library drawer") },
                                     { k: "Space", d: qsTr("Export video / swap audio beside source") },
                                     { k: "Ctrl+S", d: qsTr("Save output to custom location") },
                                     { k: "O", d: qsTr("Open exported video") },
-                                    { k: "R", d: qsTr("Reset both slots") },
+                                    { k: "R", d: qsTr("Reset workspace") },
                                     { k: "?", d: qsTr("Toggle this shortcut guide") },
                                     { k: "Q", d: qsTr("Quit") }
                                 ]
