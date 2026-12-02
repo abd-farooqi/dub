@@ -169,7 +169,7 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     s.insert("photoMotion", Backend::isValidPhotoMotion(pmot) ? pmot : QString("none"));
     s.insert("defaultPhotoDuration", std::clamp(raw.value("defaultPhotoDuration", 1.5).toDouble(), 0.08, 15.0));
     s.insert("hookEnabled", raw.value("hookEnabled", false).toBool());
-    s.insert("beatDropSec", std::clamp(raw.value("beatDropSec", 2.5).toDouble(), 0.5, 15.0));
+    s.insert("beatDropSec", std::clamp(raw.value("beatDropSec", 2.5).toDouble(), 0.08, 30.0));
     const QString ot = raw.value("overlayTiming", "full").toString();
     s.insert("overlayTiming", (ot == "hook" || ot == "drop") ? ot : QString("full"));
     const QString et = raw.value("emblemTiming", "drop").toString();

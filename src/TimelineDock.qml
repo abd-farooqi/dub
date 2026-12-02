@@ -12,11 +12,21 @@ Rectangle {
     property string selectedFxLayerId: ""
     property int selectedClipIndex: -1
 
-    // Zoom & direct-manipulation drag state
+    // Zoom & direct-manipulation drag state (live preview at 60fps; commit once on release)
     property real zoomFactor: 1.0
     property bool edgeDragging: false
+    property bool dropDragging: false
+    property int dragClipIndex: -1
+    property real dragBaseSafeDur: 1.0
+    property real dragStartDur: 0.5
+    property real dragStartNextDur: 0.5
+    property real dragPreviewDur: 0.5
+    property real dragPreviewDelta: 0.0
+    property bool dragRollMode: false
     property real edgeDragSec: 0.0
     property string edgeDragLabel: ""
+    property int hoveredEdgeIndex: -1
+    property int hoveredClipIndex: -1
     property int reorderFromIndex: -1
     property int reorderTargetIndex: -1
 
@@ -25,10 +35,18 @@ Rectangle {
     signal openAudioTabRequested()
 
     readonly property int headerWidth: 136
+    readonly property int laneInset: 3
     readonly property real safeDur: Math.max(0.2, root.totalDuration)
-    readonly property real playheadFrac: Math.max(0.0, Math.min(1.0, root.playheadSec / root.safeDur))
+    readonly property bool isTimingDragging: root.edgeDragging || root.dropDragging
+    readonly property real displaySafeDur: root.isTimingDragging ? Math.max(0.2, root.dragBaseSafeDur) : root.safeDur
+    readonly property real playheadFrac: Math.max(0.0, Math.min(1.0, root.playheadSec / root.displaySafeDur))
     readonly property bool multiClipMode: backend.hasPhotos || backend.clipCount > 1
-    readonly property real dropFrac: Math.max(0.0, Math.min(1.0, backend.beatDropSec / root.safeDur))
+    readonly property real liveDropSec: {
+        if (root.isTimingDragging && backend.hookEnabled && (root.dropDragging || root.dragClipIndex === 0))
+            return root.dragPreviewDur
+        return backend.beatDropSec
+    }
+    readonly property real dropFrac: Math.max(0.0, Math.min(1.0, root.liveDropSec / root.displaySafeDur))
     readonly property int effectiveClipIndex: {
         var list = backend.clips
         if (!list || list.length === 0)
@@ -62,6 +80,65 @@ Rectangle {
         return backend.formatTime(sec)
     }
 
+    function clipVisualStart(item) {
+        if (!item) return 0.0
+        var vs = Number(item.visualStartSec)
+        if (!isNaN(vs)) return vs
+        var s = Number(item.startSec)
+        return isNaN(s) ? 0.0 : s
+    }
+
+    function clipVisualEnd(item) {
+        if (!item) return 0.0
+        var ve = Number(item.endSec)
+        if (!isNaN(ve)) return ve
+        var d = Math.max(0.08, Number(item.duration) || 0.5)
+        return root.clipVisualStart(item) + d
+    }
+
+    function liveClipStart(idx, item) {
+        var baseStart = root.clipVisualStart(item)
+        if (!root.isTimingDragging || root.dragClipIndex < 0)
+            return baseStart
+        if (root.dragRollMode) {
+            if (idx === root.dragClipIndex + 1)
+                return Math.max(0.0, baseStart + root.dragPreviewDelta)
+            return baseStart
+        }
+        if (idx > root.dragClipIndex)
+            return Math.max(0.0, baseStart + root.dragPreviewDelta)
+        return baseStart
+    }
+
+    function liveClipEnd(idx, item) {
+        var baseEnd = root.clipVisualEnd(item)
+        if (!root.isTimingDragging || root.dragClipIndex < 0)
+            return baseEnd
+        if (root.dragRollMode) {
+            if (idx === root.dragClipIndex)
+                return Math.max(root.liveClipStart(idx, item) + 0.04, baseEnd + root.dragPreviewDelta)
+            return baseEnd
+        }
+        if (idx >= root.dragClipIndex)
+            return Math.max(root.liveClipStart(idx, item) + 0.04, baseEnd + root.dragPreviewDelta)
+        return baseEnd
+    }
+
+    function liveClipDuration(idx, item) {
+        var baseDur = Math.max(0.08, Number(item ? item.duration : 0.5) || 0.5)
+        if (!root.isTimingDragging || root.dragClipIndex < 0)
+            return baseDur
+        if (idx === root.dragClipIndex)
+            return Math.max(0.08, root.dragPreviewDur)
+        if (root.dragRollMode && idx === root.dragClipIndex + 1)
+            return Math.max(0.08, root.dragStartNextDur - root.dragPreviewDelta)
+        return baseDur
+    }
+
+    function clipBadgeText(idx) {
+        return (backend.hookEnabled && idx === 0) ? qsTr("HOOK") : ("#" + (idx + 1))
+    }
+
     function activeClipAtPlayhead() {
         var list = backend.clips
         if (!list || list.length === 0)
@@ -69,7 +146,7 @@ Rectangle {
         var t = Math.max(0.0, root.playheadSec)
         var picked = 0
         for (var i = 0; i < list.length; i++) {
-            var s = Number(list[i].startSec) || 0.0
+            var s = root.clipVisualStart(list[i])
             if (t >= s - 0.005)
                 picked = i
             else
@@ -99,11 +176,11 @@ Rectangle {
         var list = backend.clips
         if (!list || list.length <= 1 || trackW <= 1)
             return 0
-        var t = Math.max(0.0, Math.min(root.safeDur, (xPos / trackW) * root.safeDur))
+        var t = Math.max(0.0, Math.min(root.displaySafeDur, (xPos / trackW) * root.displaySafeDur))
         for (var i = 0; i < list.length; i++) {
-            var s = Number(list[i].startSec) || 0.0
-            var d = Math.max(0.15, Number(list[i].duration) || 0.5)
-            if (t < s + d * 0.5)
+            var s = root.clipVisualStart(list[i])
+            var e = root.clipVisualEnd(list[i])
+            if (t < (s + e) * 0.5)
                 return i
         }
         return list.length - 1
@@ -158,18 +235,18 @@ Rectangle {
                 Rectangle {
                     visible: backend.hookEnabled && root.multiClipMode
                     radius: Math.min(3, theme.radius)
-                    color: root.playheadSec < backend.beatDropSec - 0.005 ? "#2b2412" : "#16261d"
-                    border.color: root.playheadSec < backend.beatDropSec - 0.005 ? theme.accent : "#34d399"
+                    color: root.playheadSec < root.liveDropSec - 0.005 ? "#2b2412" : "#16261d"
+                    border.color: root.playheadSec < root.liveDropSec - 0.005 ? theme.accent : "#34d399"
                     border.width: 1
                     implicitWidth: phaseLbl.implicitWidth + 8
                     implicitHeight: 17
                     Label {
                         id: phaseLbl
                         anchors.centerIn: parent
-                        text: root.playheadSec < backend.beatDropSec - 0.005 ? qsTr("HOOK") : qsTr("DROP")
+                        text: root.playheadSec < root.liveDropSec - 0.005 ? qsTr("HOOK") : qsTr("DROP")
                         font.pixelSize: 9
                         font.weight: Font.Bold
-                        color: root.playheadSec < backend.beatDropSec - 0.005 ? theme.accent : "#86efac"
+                        color: root.playheadSec < root.liveDropSec - 0.005 ? theme.accent : "#86efac"
                     }
                 }
 
@@ -205,9 +282,10 @@ Rectangle {
                         text: {
                             var _ = translator.language
                             if (!root.effectiveClipObj) return ""
-                            var lbl = (backend.hookEnabled && root.effectiveClipIndex === 0)
-                                ? qsTr("HOOK") : ("#" + (root.effectiveClipIndex + 1))
-                            return lbl + " · " + Number(root.effectiveClipObj.duration).toLocaleString(Qt.locale(), 'f', 2) + "s"
+                            var idx = root.effectiveClipIndex
+                            var lbl = root.clipBadgeText(idx)
+                            var durVal = root.liveClipDuration(idx, root.effectiveClipObj)
+                            return lbl + " · " + durVal.toLocaleString(Qt.locale(), 'f', 2) + "s"
                         }
                         font.pixelSize: 10
                         font.family: "monospace"
@@ -234,7 +312,7 @@ Rectangle {
                     text: qsTr("End at Playhead")
                     accent: true
                     enabled: !backend.exporting && root.effectiveClipObj !== null && root.effectiveClipObj.isImage &&
-                             root.playheadSec > Number(root.effectiveClipObj.startSec) + 0.09
+                             root.playheadSec > root.clipVisualStart(root.effectiveClipObj) + 0.05
                     onClicked: backend.setClipEndAtTime(root.effectiveClipIndex, root.playheadSec)
                     ToolTip.visible: hovered; ToolTip.text: qsTr("Snap this photo's cut to the current playhead")
                 }
@@ -499,7 +577,7 @@ Rectangle {
                 contentHeight: height
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                interactive: !root.edgeDragging && root.reorderFromIndex < 0 && root.zoomFactor > 1.05
+                interactive: !root.isTimingDragging && root.reorderFromIndex < 0 && root.zoomFactor > 1.05
 
                 ScrollBar.horizontal: ScrollBar {
                     policy: root.zoomFactor > 1.05 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
@@ -549,19 +627,22 @@ Rectangle {
                                 Connections {
                                     target: root
                                     function onTotalDurationChanged() { rulerCanvas.requestPaint() }
+                                    function onDisplaySafeDurChanged() { rulerCanvas.requestPaint() }
                                     function onZoomFactorChanged() { rulerCanvas.requestPaint() }
                                 }
                                 onPaint: {
                                     var ctx = getContext("2d")
                                     ctx.clearRect(0, 0, width, height)
                                     if (width < 20) return
-                                    var dur = root.safeDur
-                                    var pxPerSec = width / dur
+                                    var inset = root.laneInset
+                                    var usableW = Math.max(1, width - inset * 2)
+                                    var dur = root.displaySafeDur
+                                    var pxPerSec = usableW / dur
                                     var step = pxPerSec >= 120 ? 0.5 : (pxPerSec >= 45 ? 1.0 : (dur <= 20 ? 2.0 : 5.0))
                                     ctx.font = "10px monospace"
                                     ctx.textBaseline = "top"
                                     for (var t = 0; t <= dur + 0.001; t += step) {
-                                        var x = Math.round((t / dur) * width)
+                                        var x = Math.round(inset + (t / dur) * usableW)
                                         ctx.fillStyle = "#3c3c4a"
                                         ctx.fillRect(x, height - 6, 1, 6)
                                         if (x < width - 28) {
@@ -578,23 +659,26 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 preventStealing: true
                                 function scrub(mx) {
-                                    var r = Math.max(0.0, Math.min(1.0, mx / Math.max(1, width)))
+                                    var usableW = Math.max(1, width - root.laneInset * 2)
+                                    var r = Math.max(0.0, Math.min(1.0, (mx - root.laneInset) / usableW))
                                     root.seekRequested(r * root.safeDur)
                                 }
                                 onPressed: function(mouse) { scrub(mouse.x) }
                                 onPositionChanged: function(mouse) { if (pressed) scrub(mouse.x) }
                             }
 
-                            // Draggable BEAT DROP handle pill on the ruler
+                            // Draggable BEAT DROP handle pill on the ruler (live 60fps preview; commits once on release)
                             Rectangle {
                                 id: dropHandle
-                                visible: backend.hookEnabled && root.multiClipMode && root.safeDur > 0.5
+                                objectName: "dropHandle"
+                                visible: backend.hookEnabled && root.multiClipMode && root.safeDur > 0.2
                                 z: 6
                                 implicitWidth: dropHandleLbl.implicitWidth + 12
                                 implicitHeight: 19
                                 radius: Math.min(4, theme.radius)
                                 y: 1
-                                x: Math.max(0, Math.min(rulerTrack.width - width, rulerTrack.width * root.dropFrac - width * 0.5))
+                                readonly property real centerX: root.laneInset + Math.max(1, rulerTrack.width - root.laneInset * 2) * root.dropFrac
+                                x: Math.max(0, Math.min(rulerTrack.width - width, centerX - width * 0.5))
                                 color: dropDrag.pressed ? Qt.lighter(theme.accent, 1.1) : theme.accent
 
                                 Label {
@@ -602,7 +686,7 @@ Rectangle {
                                     anchors.centerIn: parent
                                     text: {
                                         var _ = translator.language
-                                        return "▼ " + qsTr("DROP") + " " + backend.beatDropSec.toLocaleString(Qt.locale(), 'f', 2) + "s"
+                                        return "▼ " + qsTr("DROP") + " " + root.liveDropSec.toLocaleString(Qt.locale(), 'f', 2) + "s"
                                     }
                                     font.pixelSize: 9
                                     font.weight: Font.Bold
@@ -615,12 +699,88 @@ Rectangle {
                                     enabled: !backend.exporting
                                     cursorShape: Qt.SizeHorCursor
                                     preventStealing: true
-                                    onPositionChanged: function(mouse) {
-                                        if (!pressed) return
+
+                                    property real pressMappedX: 0.0
+                                    property real startDropSec: 2.5
+                                    property real pxPerSec: 100.0
+
+                                    function resetDropDrag() {
+                                        root.dropDragging = false
+                                        root.dragClipIndex = -1
+                                        root.dragRollMode = false
+                                        root.dragPreviewDelta = 0.0
+                                    }
+
+                                    onPressed: function(mouse) {
                                         var mapped = mapToItem(rulerTrack, mouse.x, 0)
-                                        var frac = Math.max(0.04, Math.min(0.85, mapped.x / Math.max(1, rulerTrack.width)))
-                                        var nextSec = Math.round(frac * root.safeDur * 20.0) / 20.0
-                                        backend.beatDropSec = Math.max(0.5, Math.min(15.0, nextSec))
+                                        var list = backend.clips
+                                        var hasImgHook = list && list.length > 0 && !!list[0].isImage
+                                        var nextImg = hasImgHook && list.length > 1 && !!list[1].isImage
+                                        var canRoll = !!(mouse.modifiers & Qt.ShiftModifier) && nextImg
+                                        var baseDur = root.safeDur
+                                        var curDrop = hasImgHook
+                                            ? Math.max(0.08, Number(list[0].duration) || backend.beatDropSec)
+                                            : backend.beatDropSec
+
+                                        pressMappedX = mapped.x
+                                        startDropSec = curDrop
+                                        pxPerSec = Math.max(12.0, Math.max(1, rulerTrack.width - root.laneInset * 2) / baseDur)
+
+                                        if (hasImgHook)
+                                            root.selectedClipIndex = 0
+                                        root.dragClipIndex = hasImgHook ? 0 : -1
+                                        root.dragBaseSafeDur = baseDur
+                                        root.dragStartDur = curDrop
+                                        root.dragStartNextDur = nextImg ? Math.max(0.08, Number(list[1].duration) || 0.5) : 0.0
+                                        root.dragPreviewDur = curDrop
+                                        root.dragPreviewDelta = 0.0
+                                        root.dragRollMode = canRoll
+                                        root.edgeDragSec = curDrop
+                                        root.edgeDragLabel = ""
+                                        root.dropDragging = true
+                                    }
+
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed || !root.dropDragging) return
+                                        var mapped = mapToItem(rulerTrack, mouse.x, 0)
+                                        var deltaSec = (mapped.x - pressMappedX) / pxPerSec
+                                        if (root.dragRollMode) {
+                                            var minD = Math.max(0.08 - root.dragStartDur, root.dragStartNextDur - 30.0)
+                                            var maxD = Math.min(30.0 - root.dragStartDur, root.dragStartNextDur - 0.08)
+                                            var rawDrop = root.dragStartDur + Math.max(minD, Math.min(maxD, deltaSec))
+                                            var snappedDrop = root.snapToNearestBeat(rawDrop)
+                                            var d = Math.max(minD, Math.min(maxD, Math.round((snappedDrop - root.dragStartDur) * 100.0) / 100.0))
+                                            root.dragPreviewDelta = d
+                                            root.dragPreviewDur = root.dragStartDur + d
+                                            root.edgeDragSec = root.dragPreviewDur
+                                        } else {
+                                            var rawNext = Math.max(0.08, Math.min(30.0, startDropSec + deltaSec))
+                                            var snapped = root.snapToNearestBeat(rawNext)
+                                            var nextSec = Math.max(0.08, Math.min(30.0, Math.round(snapped * 100.0) / 100.0))
+                                            root.dragPreviewDur = nextSec
+                                            root.dragPreviewDelta = nextSec - startDropSec
+                                            root.edgeDragSec = nextSec
+                                        }
+                                    }
+
+                                    onReleased: {
+                                        if (!root.dropDragging) return
+                                        var isRoll = root.dragRollMode
+                                        var delta = root.dragPreviewDelta
+                                        var nextSec = root.dragPreviewDur
+                                        var origSec = startDropSec
+                                        resetDropDrag()
+                                        if (isRoll) {
+                                            if (Math.abs(delta) >= 0.005)
+                                                backend.rollClipBoundary(0, delta)
+                                        } else {
+                                            if (Math.abs(nextSec - origSec) >= 0.005)
+                                                backend.beatDropSec = nextSec
+                                        }
+                                    }
+
+                                    onCanceled: {
+                                        resetDropDrag()
                                     }
                                 }
                             }
@@ -655,34 +815,42 @@ Rectangle {
                                 }
                             }
 
-                            // A. Multi-Clip / Photo Montage Proportional Blocks with Draggable Cut Edges & Reorder!
+                            // A. Multi-Clip / Photo Montage Proportional Blocks with Persistent Cut-Edge & Reorder Overlay!
                             Item {
                                 id: clipsContainer
                                 anchors.fill: parent
-                                anchors.margins: 3
+                                anchors.margins: root.laneInset
                                 visible: root.multiClipMode
 
                                 Repeater {
                                     model: backend.clips
                                     delegate: Rectangle {
                                         id: clipBlock
-                                        property bool isHook: backend.hookEnabled && index === 0
-                                        property real cStart: Number(modelData.startSec) || 0.0
-                                        property real cDur: Math.max(0.08, Number(modelData.duration) || 0.5)
-                                        property bool isAtPlayhead: index === root.activeClipAtPlayhead()
-                                        property bool isSelected: index === root.effectiveClipIndex
+                                        readonly property bool isHook: backend.hookEnabled && index === 0
+                                        readonly property real cStart: root.liveClipStart(index, modelData)
+                                        readonly property real cEnd: root.liveClipEnd(index, modelData)
+                                        readonly property real cDur: root.liveClipDuration(index, modelData)
+                                        readonly property real overlapSec: Number(modelData.overlapSec) || 0.0
+                                        readonly property bool isAtPlayhead: index === root.activeClipAtPlayhead()
+                                        readonly property bool isSelected: index === root.effectiveClipIndex
+                                        readonly property bool isEdgeHovered: root.hoveredEdgeIndex === index
+                                        readonly property bool isEdgeActive: (root.edgeDragging || root.dropDragging) && root.dragClipIndex === index
+                                        readonly property bool isBodyHovered: root.hoveredClipIndex === index && root.hoveredEdgeIndex < 0
+                                        readonly property real rawX: (cStart / root.displaySafeDur) * clipsContainer.width
+                                        readonly property real rawEndX: (cEnd / root.displaySafeDur) * clipsContainer.width
+                                        readonly property real rawSpan: Math.max(0, rawEndX - rawX)
 
-                                        x: Math.round((cStart / root.safeDur) * clipsContainer.width)
+                                        x: Math.round(rawX)
                                         y: 0
-                                        width: Math.max(18, Math.round((cDur / root.safeDur) * clipsContainer.width) - 2)
+                                        width: Math.max(4, Math.round(rawEndX) - x - (rawSpan >= 10 ? 2 : 1))
                                         height: clipsContainer.height
                                         radius: Math.min(4, theme.radius)
                                         color: isHook ? "#262013" : "#1a1a24"
                                         opacity: root.reorderFromIndex === index ? 0.55 : 1.0
-                                        border.width: (isSelected || isAtPlayhead) ? 2 : 1
-                                        border.color: isSelected ? theme.accent
+                                        border.width: (isSelected || isAtPlayhead || isEdgeActive) ? 2 : 1
+                                        border.color: (isSelected || isEdgeActive) ? theme.accent
                                                     : (isHook ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.75)
-                                                    : (isAtPlayhead ? "#ffffff" : (clipBodyArea.containsMouse ? theme.accent : "#323240")))
+                                                    : (isAtPlayhead ? "#ffffff" : (isBodyHovered ? theme.accent : "#323240")))
                                         clip: true
 
                                         // Thumbnail background
@@ -705,56 +873,14 @@ Rectangle {
                                             }
                                         }
 
-                                        // Body click-to-select/seek & drag-to-reorder
-                                        MouseArea {
-                                            id: clipBodyArea
-                                            anchors.fill: parent
-                                            anchors.rightMargin: modelData.isImage ? 8 : 0
-                                            hoverEnabled: true
-                                            preventStealing: true
-                                            cursorShape: pressed && root.reorderFromIndex === index ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-
-                                            property real pressX: 0
-                                            property bool draggingReorder: false
-
-                                            onPressed: function(mouse) {
-                                                var mapped = mapToItem(clipsContainer, mouse.x, 0)
-                                                pressX = mapped.x
-                                                draggingReorder = false
-                                                root.selectedClipIndex = index
-                                            }
-                                            onPositionChanged: function(mouse) {
-                                                if (!pressed || backend.exporting || backend.clipCount < 2)
-                                                    return
-                                                var mapped = mapToItem(clipsContainer, mouse.x, 0)
-                                                if (!draggingReorder && Math.abs(mapped.x - pressX) > 12) {
-                                                    draggingReorder = true
-                                                    root.reorderFromIndex = index
-                                                }
-                                                if (draggingReorder) {
-                                                    root.reorderTargetIndex = root.dropIndexForX(mapped.x, clipsContainer.width)
-                                                }
-                                            }
-                                            onReleased: {
-                                                if (draggingReorder) {
-                                                    var fromIdx = root.reorderFromIndex
-                                                    var toIdx = root.reorderTargetIndex
-                                                    root.reorderFromIndex = -1
-                                                    root.reorderTargetIndex = -1
-                                                    draggingReorder = false
-                                                    if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-                                                        backend.moveClip(fromIdx, toIdx)
-                                                        root.selectedClipIndex = toIdx
-                                                    }
-                                                } else {
-                                                    root.seekRequested(clipBlock.cStart + 0.01)
-                                                }
-                                            }
-                                            onCanceled: {
-                                                root.reorderFromIndex = -1
-                                                root.reorderTargetIndex = -1
-                                                draggingReorder = false
-                                            }
+                                        // Subtle visual transition indicator on the left edge when xfade is active (non-blocking)
+                                        Rectangle {
+                                            visible: clipBlock.overlapSec > 0.005 && clipBlock.width >= 16
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            width: 3
+                                            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
                                         }
 
                                         // Top badge (HOOK or #N)
@@ -777,7 +903,7 @@ Rectangle {
                                             }
                                         }
 
-                                        // Bottom duration label
+                                        // Bottom duration label (live-updates at 60fps during drag)
                                         Label {
                                             anchors.left: parent.left
                                             anchors.bottom: parent.bottom
@@ -789,87 +915,262 @@ Rectangle {
                                             color: "#e2e2ec"
                                         }
 
-                                        // DIRECT DRAGGABLE RIGHT CUT-EDGE HANDLE (drag onto any beat spike below!)
+                                        // Visual right cut-edge grip handle (events handled by persistent clipsInteractionArea)
                                         Rectangle {
                                             id: cutEdgeHandle
-                                            visible: modelData.isImage && !backend.exporting
+                                            visible: modelData.isImage && !backend.exporting && clipBlock.width >= 10
                                             anchors.top: parent.top
                                             anchors.bottom: parent.bottom
                                             anchors.right: parent.right
-                                            width: 8
+                                            width: Math.min(8, Math.max(4, Math.floor(clipBlock.width * 0.3)))
                                             z: 5
-                                            color: edgeDragArea.pressed ? theme.accent
-                                                 : (edgeDragArea.containsMouse ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.85)
+                                            color: clipBlock.isEdgeActive ? theme.accent
+                                                 : (clipBlock.isEdgeHovered ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.85)
                                                  : (clipBlock.isSelected ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35) : "transparent"))
 
-                                            // Subtle 2px vertical grip indicator
                                             Rectangle {
                                                 anchors.centerIn: parent
                                                 width: 2
                                                 height: 18
                                                 radius: 1
-                                                color: (edgeDragArea.pressed || edgeDragArea.containsMouse)
+                                                color: (clipBlock.isEdgeActive || clipBlock.isEdgeHovered)
                                                     ? theme.accentForeground
                                                     : (clipBlock.isSelected ? theme.accent : "#66ffffff")
                                             }
+                                        }
+                                    }
+                                }
 
-                                            MouseArea {
-                                                id: edgeDragArea
-                                                anchors.fill: parent
-                                                anchors.leftMargin: -2
-                                                anchors.rightMargin: -2
-                                                hoverEnabled: true
-                                                preventStealing: true
-                                                cursorShape: Qt.SizeHorCursor
+                                // Persistent interaction overlay OUTSIDE the Repeater:
+                                // never destroyed on clipsChanged(), guarantees zero mid-drag grab loss,
+                                // and gives every clip's right cut-edge handle priority over adjacent clip bodies.
+                                MouseArea {
+                                    id: clipsInteractionArea
+                                    objectName: "clipsInteractionArea"
+                                    anchors.fill: parent
+                                    z: 8
+                                    hoverEnabled: true
+                                    preventStealing: true
+                                    enabled: root.multiClipMode && backend.clipCount > 0
 
-                                                property real pressX: 0
-                                                property real startDur: 0.5
-                                                property real startClipStart: 0.0
-                                                property real pressPxPerSec: 100.0
-                                                property bool rollMode: false
-                                                property real appliedRollDelta: 0.0
+                                    property string mode: "" // "", "edge", "body"
+                                    property real pressX: 0.0
+                                    property real startVisualEnd: 0.0
+                                    property real pxPerSec: 100.0
+                                    property bool draggingReorder: false
 
-                                                onPressed: function(mouse) {
-                                                    var mapped = mapToItem(clipsContainer, mouse.x, 0)
-                                                    pressX = mapped.x
-                                                    startDur = clipBlock.cDur
-                                                    startClipStart = clipBlock.cStart
-                                                    pressPxPerSec = Math.max(12.0, clipsContainer.width / root.safeDur)
-                                                    rollMode = (mouse.modifiers & Qt.ShiftModifier) &&
-                                                               (index + 1 < backend.clipCount)
-                                                    appliedRollDelta = 0.0
-                                                    root.selectedClipIndex = index
-                                                    root.edgeDragging = true
-                                                    root.edgeDragSec = startClipStart + startDur
-                                                    root.edgeDragLabel = "#" + (index + 1) + " → " + root.edgeDragSec.toFixed(2) + "s"
+                                    cursorShape: {
+                                        if (mode === "edge" || (!pressed && root.hoveredEdgeIndex >= 0))
+                                            return Qt.SizeHorCursor
+                                        if (mode === "body" && draggingReorder)
+                                            return Qt.ClosedHandCursor
+                                        if (root.hoveredClipIndex >= 0 || pressed)
+                                            return Qt.PointingHandCursor
+                                        return Qt.ArrowCursor
+                                    }
+
+                                    function hitTestEdge(mx) {
+                                        if (backend.exporting)
+                                            return -1
+                                        var list = backend.clips
+                                        var trackW = clipsContainer.width
+                                        if (!list || list.length === 0 || trackW <= 1)
+                                            return -1
+                                        var dur = root.displaySafeDur
+                                        var bestIdx = -1
+                                        var bestDist = 1e9
+                                        for (var i = 0; i < list.length; i++) {
+                                            if (!list[i].isImage)
+                                                continue
+                                            var sx = (root.liveClipStart(i, list[i]) / dur) * trackW
+                                            var ex = (root.liveClipEnd(i, list[i]) / dur) * trackW
+                                            var w = Math.max(4, ex - sx)
+                                            var leftTol = Math.min(9, Math.max(4, w * 0.42))
+                                            var rightTol = 5
+                                            if (i + 1 < list.length) {
+                                                var nextSx = (root.liveClipStart(i + 1, list[i + 1]) / dur) * trackW
+                                                var nextEx = (root.liveClipEnd(i + 1, list[i + 1]) / dur) * trackW
+                                                rightTol = Math.min(5, Math.max(2, (nextEx - nextSx) * 0.25))
+                                            }
+                                            if (mx >= ex - leftTol && mx <= ex + rightTol) {
+                                                var dist = Math.abs(mx - ex)
+                                                if (dist < bestDist) {
+                                                    bestDist = dist
+                                                    bestIdx = i
                                                 }
-                                                onPositionChanged: function(mouse) {
-                                                    if (!pressed) return
-                                                    var mapped = mapToItem(clipsContainer, mouse.x, 0)
-                                                    var dx = mapped.x - pressX
-                                                    var deltaSec = dx / pressPxPerSec
-                                                    if (rollMode) {
-                                                        var stepDelta = deltaSec - appliedRollDelta
-                                                        if (Math.abs(stepDelta) >= 0.02) {
-                                                            backend.rollClipBoundary(index, stepDelta)
-                                                            appliedRollDelta += stepDelta
-                                                            var curEnd = startClipStart + Math.max(0.08, startDur + appliedRollDelta)
-                                                            root.edgeDragSec = curEnd
-                                                            root.edgeDragLabel = "#" + (index + 1) + " ↔ #" + (index + 2) + " · " + curEnd.toFixed(2) + "s"
-                                                        }
-                                                    } else {
-                                                        var rawEnd = startClipStart + Math.max(0.08, startDur + deltaSec)
-                                                        var snappedEnd = root.snapToNearestBeat(rawEnd)
-                                                        var nextDur = Math.max(0.08, Math.min(30.0, Math.round((snappedEnd - startClipStart) * 20.0) / 20.0))
-                                                        backend.setClipDuration(index, nextDur)
-                                                        root.edgeDragSec = startClipStart + nextDur
-                                                        root.edgeDragLabel = "#" + (index + 1) + " · " + nextDur.toFixed(2) + "s (" + root.edgeDragSec.toFixed(2) + "s)"
-                                                    }
-                                                }
-                                                onReleased: { root.edgeDragging = false }
-                                                onCanceled: { root.edgeDragging = false }
                                             }
                                         }
+                                        return bestIdx
+                                    }
+
+                                    function hitTestClip(mx) {
+                                        var list = backend.clips
+                                        var trackW = clipsContainer.width
+                                        if (!list || list.length === 0 || trackW <= 1)
+                                            return -1
+                                        var dur = root.displaySafeDur
+                                        for (var i = 0; i < list.length; i++) {
+                                            var sx = (root.liveClipStart(i, list[i]) / dur) * trackW
+                                            var ex = (root.liveClipEnd(i, list[i]) / dur) * trackW
+                                            if (mx >= sx && mx <= ex)
+                                                return i
+                                        }
+                                        return -1
+                                    }
+
+                                    function resetDragState() {
+                                        mode = ""
+                                        draggingReorder = false
+                                        root.edgeDragging = false
+                                        root.dragClipIndex = -1
+                                        root.dragRollMode = false
+                                        root.dragPreviewDelta = 0.0
+                                        root.reorderFromIndex = -1
+                                        root.reorderTargetIndex = -1
+                                    }
+
+                                    onExited: {
+                                        if (!pressed) {
+                                            root.hoveredEdgeIndex = -1
+                                            root.hoveredClipIndex = -1
+                                        }
+                                    }
+
+                                    onPressed: function(mouse) {
+                                        var list = backend.clips
+                                        if (!list || list.length === 0)
+                                            return
+                                        var edgeIdx = hitTestEdge(mouse.x)
+                                        if (edgeIdx >= 0 && edgeIdx < list.length) {
+                                            var item = list[edgeIdx]
+                                            var nextItem = (edgeIdx + 1 < list.length) ? list[edgeIdx + 1] : null
+                                            var curDur = Math.max(0.08, Number(item.duration) || 0.5)
+                                            var curEnd = root.clipVisualEnd(item)
+                                            var baseDur = root.safeDur
+                                            var canRoll = !!(mouse.modifiers & Qt.ShiftModifier) && nextItem !== null && !!nextItem.isImage
+
+                                            mode = "edge"
+                                            pressX = mouse.x
+                                            startVisualEnd = curEnd
+                                            pxPerSec = Math.max(12.0, clipsContainer.width / baseDur)
+                                            draggingReorder = false
+
+                                            root.selectedClipIndex = edgeIdx
+                                            root.dragClipIndex = edgeIdx
+                                            root.dragBaseSafeDur = baseDur
+                                            root.dragStartDur = curDur
+                                            root.dragStartNextDur = nextItem ? Math.max(0.08, Number(nextItem.duration) || 0.5) : 0.0
+                                            root.dragPreviewDur = curDur
+                                            root.dragPreviewDelta = 0.0
+                                            root.dragRollMode = canRoll
+                                            root.edgeDragSec = curEnd
+                                            root.edgeDragLabel = canRoll
+                                                ? (root.clipBadgeText(edgeIdx) + " ↔ " + root.clipBadgeText(edgeIdx + 1) + " · " + curEnd.toFixed(2) + "s")
+                                                : (root.clipBadgeText(edgeIdx) + " · " + curDur.toFixed(2) + "s (" + curEnd.toFixed(2) + "s)")
+                                            root.edgeDragging = true
+                                            return
+                                        }
+
+                                        var clipIdx = hitTestClip(mouse.x)
+                                        if (clipIdx >= 0 && clipIdx < list.length) {
+                                            mode = "body"
+                                            pressX = mouse.x
+                                            draggingReorder = false
+                                            root.selectedClipIndex = clipIdx
+                                            root.dragClipIndex = clipIdx
+                                        } else {
+                                            mode = ""
+                                            var r = Math.max(0.0, Math.min(1.0, mouse.x / Math.max(1, clipsContainer.width)))
+                                            root.seekRequested(r * root.safeDur)
+                                        }
+                                    }
+
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed) {
+                                            root.hoveredEdgeIndex = hitTestEdge(mouse.x)
+                                            root.hoveredClipIndex = (root.hoveredEdgeIndex >= 0) ? root.hoveredEdgeIndex : hitTestClip(mouse.x)
+                                            return
+                                        }
+                                        if (mode === "edge" && root.dragClipIndex >= 0) {
+                                            var dx = mouse.x - pressX
+                                            var rawDelta = dx / pxPerSec
+                                            if (root.dragRollMode) {
+                                                var minD = Math.max(0.08 - root.dragStartDur, root.dragStartNextDur - 30.0)
+                                                var maxD = Math.min(30.0 - root.dragStartDur, root.dragStartNextDur - 0.08)
+                                                var rawEnd = startVisualEnd + Math.max(minD, Math.min(maxD, rawDelta))
+                                                var snappedEnd = root.snapToNearestBeat(rawEnd)
+                                                var d = Math.max(minD, Math.min(maxD, Math.round((snappedEnd - startVisualEnd) * 100.0) / 100.0))
+                                                root.dragPreviewDelta = d
+                                                root.dragPreviewDur = root.dragStartDur + d
+                                                root.edgeDragSec = Math.max(0.0, startVisualEnd + d)
+                                                root.edgeDragLabel = root.clipBadgeText(root.dragClipIndex) + " ↔ " +
+                                                                     root.clipBadgeText(root.dragClipIndex + 1) + " · " +
+                                                                     root.edgeDragSec.toFixed(2) + "s"
+                                            } else {
+                                                var rawNextDur = Math.max(0.08, Math.min(30.0, root.dragStartDur + rawDelta))
+                                                var rawEnd2 = startVisualEnd + (rawNextDur - root.dragStartDur)
+                                                var snappedEnd2 = root.snapToNearestBeat(rawEnd2)
+                                                var nextDur = Math.max(0.08, Math.min(30.0, Math.round((root.dragStartDur + (snappedEnd2 - startVisualEnd)) * 100.0) / 100.0))
+                                                var delta = nextDur - root.dragStartDur
+                                                root.dragPreviewDur = nextDur
+                                                root.dragPreviewDelta = delta
+                                                root.edgeDragSec = Math.max(0.0, startVisualEnd + delta)
+                                                root.edgeDragLabel = root.clipBadgeText(root.dragClipIndex) + " · " +
+                                                                     nextDur.toFixed(2) + "s (" + root.edgeDragSec.toFixed(2) + "s)"
+                                            }
+                                            return
+                                        }
+                                        if (mode === "body" && !backend.exporting && backend.clipCount >= 2 && root.dragClipIndex >= 0) {
+                                            if (!draggingReorder && Math.abs(mouse.x - pressX) > 12) {
+                                                draggingReorder = true
+                                                root.reorderFromIndex = root.dragClipIndex
+                                            }
+                                            if (draggingReorder) {
+                                                root.reorderTargetIndex = root.dropIndexForX(mouse.x, clipsContainer.width)
+                                            }
+                                        }
+                                    }
+
+                                    onReleased: {
+                                        if (mode === "edge" && root.dragClipIndex >= 0) {
+                                            var idx = root.dragClipIndex
+                                            var isRoll = root.dragRollMode
+                                            var delta = root.dragPreviewDelta
+                                            var nextDur = root.dragPreviewDur
+                                            var origDur = root.dragStartDur
+                                            resetDragState()
+                                            if (isRoll) {
+                                                if (Math.abs(delta) >= 0.005)
+                                                    backend.rollClipBoundary(idx, delta)
+                                            } else {
+                                                if (Math.abs(nextDur - origDur) >= 0.005)
+                                                    backend.setClipDuration(idx, nextDur)
+                                            }
+                                            return
+                                        }
+                                        if (mode === "body" && root.dragClipIndex >= 0) {
+                                            var bodyIdx = root.dragClipIndex
+                                            var wasReorder = draggingReorder
+                                            var fromIdx = root.reorderFromIndex
+                                            var toIdx = root.reorderTargetIndex
+                                            resetDragState()
+                                            if (wasReorder) {
+                                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+                                                    backend.moveClip(fromIdx, toIdx)
+                                                    root.selectedClipIndex = toIdx
+                                                }
+                                            } else {
+                                                var list = backend.clips
+                                                if (list && bodyIdx >= 0 && bodyIdx < list.length)
+                                                    root.seekRequested(root.clipVisualStart(list[bodyIdx]) + 0.01)
+                                            }
+                                            return
+                                        }
+                                        resetDragState()
+                                    }
+
+                                    onCanceled: {
+                                        resetDragState()
                                     }
                                 }
 
@@ -885,8 +1186,8 @@ Rectangle {
                                         var list = backend.clips
                                         var ti = root.reorderTargetIndex
                                         if (!list || ti < 0 || ti >= list.length) return 0
-                                        var s = Number(list[ti].startSec) || 0.0
-                                        return Math.max(0, Math.min(parent.width - 3, Math.round((s / root.safeDur) * parent.width)))
+                                        var s = root.clipVisualStart(list[ti])
+                                        return Math.max(0, Math.min(parent.width - 3, Math.round((s / root.displaySafeDur) * parent.width)))
                                     }
                                 }
                             }
@@ -1042,7 +1343,7 @@ Rectangle {
                             Canvas {
                                 id: alignedWaveCanvas
                                 anchors.fill: parent
-                                anchors.margins: 3
+                                anchors.margins: root.laneInset
                                 visible: backend.hasAudio
 
                                 onWidthChanged: requestPaint()
@@ -1058,6 +1359,8 @@ Rectangle {
                                 Connections {
                                     target: root
                                     function onZoomFactorChanged() { alignedWaveCanvas.requestPaint() }
+                                    function onDisplaySafeDurChanged() { alignedWaveCanvas.requestPaint() }
+                                    function onLiveDropSecChanged() { alignedWaveCanvas.requestPaint() }
                                 }
                                 Connections {
                                     target: theme
@@ -1071,9 +1374,9 @@ Rectangle {
                                     var h = height
                                     if (w <= 4 || h <= 4) return
 
-                                    var winDur = root.safeDur
+                                    var winDur = root.displaySafeDur
                                     var dropX = backend.hookEnabled && root.multiClipMode
-                                        ? Math.max(0, Math.min(w, (backend.beatDropSec / winDur) * w))
+                                        ? Math.max(0, Math.min(w, (root.liveDropSec / winDur) * w))
                                         : 0
 
                                     if (dropX > 2) {
@@ -1143,7 +1446,8 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 preventStealing: true
                                 function scrub(mx) {
-                                    var r = Math.max(0.0, Math.min(1.0, mx / Math.max(1, width)))
+                                    var usableW = Math.max(1, width - root.laneInset * 2)
+                                    var r = Math.max(0.0, Math.min(1.0, (mx - root.laneInset) / usableW))
                                     root.seekRequested(r * root.safeDur)
                                 }
                                 onPressed: function(mouse) { scrub(mouse.x) }
@@ -1180,8 +1484,8 @@ Rectangle {
 
                     // Shared vertical BEAT-DROP alignment guide slicing across BOTH tracks
                     Rectangle {
-                        visible: backend.hookEnabled && root.multiClipMode && root.safeDur > 0.5
-                        x: Math.round(timelineContent.width * root.dropFrac)
+                        visible: backend.hookEnabled && root.multiClipMode && root.safeDur > 0.2
+                        x: Math.round(root.laneInset + Math.max(1, timelineContent.width - root.laneInset * 2) * root.dropFrac)
                         y: 20
                         width: 2
                         height: timelineContent.height - 20
@@ -1193,7 +1497,8 @@ Rectangle {
                     // LIVE VERTICAL BEAT-ALIGNMENT GUIDE WHILE DRAGGING ANY PHOTO EDGE!
                     Rectangle {
                         visible: root.edgeDragging
-                        x: Math.max(0, Math.min(timelineContent.width - 2, Math.round((root.edgeDragSec / root.safeDur) * timelineContent.width)))
+                        x: Math.max(0, Math.min(timelineContent.width - 2,
+                            Math.round(root.laneInset + (root.edgeDragSec / root.displaySafeDur) * Math.max(1, timelineContent.width - root.laneInset * 2))))
                         y: 0
                         width: 2
                         height: timelineContent.height
@@ -1201,7 +1506,7 @@ Rectangle {
                         z: 11
 
                         Rectangle {
-                            anchors.top: parent.top
+                            y: (backend.hookEnabled && root.dragClipIndex === 0) ? 22 : 1
                             x: Math.max(-parent.x + 2, Math.min(timelineContent.width - parent.x - width - 2, -width * 0.5))
                             radius: 3
                             color: theme.accent
@@ -1222,7 +1527,8 @@ Rectangle {
                     // Shared continuous vertical PLAYHEAD line slicing across BOTH tracks
                     Rectangle {
                         visible: backend.hasVideo
-                        x: Math.max(0, Math.min(timelineContent.width - 2, Math.round(timelineContent.width * root.playheadFrac)))
+                        x: Math.max(0, Math.min(timelineContent.width - 2,
+                            Math.round(root.laneInset + Math.max(1, timelineContent.width - root.laneInset * 2) * root.playheadFrac)))
                         y: 14
                         width: 2
                         height: timelineContent.height - 14

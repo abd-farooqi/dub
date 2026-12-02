@@ -2739,21 +2739,26 @@ int Backend::photoCount() const {
 QVariantList Backend::clips() const {
     QVariantList out;
     out.reserve(m_clips.size());
-    const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
+    const bool useXfade = (m_clips.size() >= 2 && !xfadeNameForTransition(m_clipTransition).isEmpty());
     double cursor = 0.0;
     for (int i = 0; i < m_clips.size(); ++i) {
         const ClipItem &c = m_clips.at(i);
+        const double d = std::max(0.05, c.duration);
+        const double visualStart = cursor;
+        double overlap = 0.0;
         if (i > 0 && useXfade) {
-            const double prevDur = std::max(0.1, m_clips.at(i - 1).duration);
-            const double curDur = std::max(0.1, c.duration);
-            const double overlap = std::min({m_transitionDuration, prevDur * 0.45, curDur * 0.45});
+            overlap = pairFadeDuration(m_clips.at(i - 1).duration, d, m_transitionDuration);
             cursor = std::max(0.0, cursor - overlap);
         }
+        const double endSec = cursor + d;
         QVariantMap m;
         m.insert("path", c.path);
         m.insert("name", QFileInfo(c.path).fileName());
         m.insert("duration", c.duration);
         m.insert("startSec", cursor);
+        m.insert("visualStartSec", visualStart);
+        m.insert("endSec", endSec);
+        m.insert("overlapSec", overlap);
         m.insert("width", c.width);
         m.insert("height", c.height);
         m.insert("hasAudio", c.hasAudio);
@@ -2761,7 +2766,7 @@ QVariantList Backend::clips() const {
         m.insert("thumbUrl", c.thumbUrl.isEmpty() && c.isImage ? QUrl::fromLocalFile(c.path) : c.thumbUrl);
         m.insert("resolution", (c.width > 0 && c.height > 0) ? QString("%1×%2").arg(c.width).arg(c.height) : QString());
         out.append(m);
-        cursor += std::max(0.0, c.duration);
+        cursor = endSec;
     }
     return out;
 }
@@ -2791,6 +2796,7 @@ void Backend::setClipTransition(const QString &transition) {
     m_clipTransition = norm;
     recalcClipsMetadata(true);
     invalidatePreviewCache();
+    emit clipsChanged();
     emit stateChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
@@ -2804,6 +2810,7 @@ void Backend::setTransitionDuration(double seconds) {
     m_transitionDuration = clamped;
     recalcClipsMetadata(true);
     invalidatePreviewCache();
+    emit clipsChanged();
     emit stateChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
@@ -2826,7 +2833,7 @@ void Backend::setHookEnabled(bool enabled) {
     m_hookEnabled = enabled;
     if (m_hookEnabled) {
         if (!m_clips.isEmpty() && m_clips.first().isImage) {
-            m_clips[0].duration = std::clamp(m_beatDropSec, 0.5, 15.0);
+            m_clips[0].duration = std::clamp(m_beatDropSec, 0.08, 30.0);
             recalcClipsMetadata(true);
         }
         if (m_overlayTiming == "full" && !m_overlayText.trimmed().isEmpty())
@@ -2840,8 +2847,10 @@ void Backend::setHookEnabled(bool enabled) {
 }
 
 void Backend::setBeatDropSec(double seconds) {
-    const double clamped = std::clamp(seconds, 0.5, 15.0);
-    if (std::abs(clamped - m_beatDropSec) < 0.005)
+    const double clamped = std::clamp(seconds, 0.08, 30.0);
+    const bool clip0NeedsSync = m_hookEnabled && !m_clips.isEmpty() && m_clips.first().isImage &&
+                                std::abs(m_clips.first().duration - clamped) >= 0.005;
+    if (std::abs(clamped - m_beatDropSec) < 0.005 && !clip0NeedsSync)
         return;
     recordUndoSnapshot("beatDropSec");
     m_beatDropSec = clamped;
@@ -2857,7 +2866,7 @@ void Backend::setBeatDropSec(double seconds) {
 }
 
 void Backend::setBeatDropAtPlayhead(double playheadSec) {
-    const double clamped = std::clamp(playheadSec, 0.5, 15.0);
+    const double clamped = std::clamp(playheadSec, 0.08, 30.0);
     beginEditGroup();
     if (!m_hookEnabled)
         setHookEnabled(true);
@@ -3145,7 +3154,7 @@ void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm, d
         // When Hook mode is active, Clip #0 holds cleanly until beatDropSec,
         // and only beats at or after beatDropSec pace the Drop Montage clips (#1..N-1).
         const bool lockHook = m_hookEnabled && m_clips.first().isImage;
-        const double dropAnchor = lockHook ? std::clamp(m_beatDropSec, 0.5, 15.0) : 0.0;
+        const double dropAnchor = lockHook ? std::clamp(m_beatDropSec, 0.08, 30.0) : 0.0;
         const double mult = std::clamp(m_beatMultiplier, 0.2, 4.0);
         const double maxClipDur = (mult >= 3.5) ? 8.0 : (mult >= 1.5 ? 6.0 : 4.0);
         const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
@@ -3524,7 +3533,7 @@ void Backend::setClipDuration(int index, double seconds) {
     recordUndoSnapshot(QString("clipDur_%1").arg(index));
     m_clips[index].duration = clamped;
     if (index == 0 && m_hookEnabled && m_clips[0].isImage)
-        m_beatDropSec = std::clamp(clamped, 0.5, 15.0);
+        m_beatDropSec = clamped;
     recalcClipsMetadata(true);
     invalidatePreviewCache();
     emit clipsChanged();
@@ -3560,7 +3569,7 @@ void Backend::rollClipBoundary(int leftIndex, double deltaSeconds) {
     m_clips[leftIndex].duration = curL + d;
     m_clips[leftIndex + 1].duration = curR - d;
     if (leftIndex == 0 && m_hookEnabled)
-        m_beatDropSec = std::clamp(m_clips[0].duration, 0.5, 15.0);
+        m_beatDropSec = m_clips[0].duration;
     recalcClipsMetadata(true);
     invalidatePreviewCache();
     emit clipsChanged();
@@ -6380,7 +6389,7 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
 
         QString textEnable;
         if (includeTemporalFilters && opts.hookEnabled) {
-            const double dropT = std::clamp(opts.beatDropSec, 0.5, 15.0);
+            const double dropT = std::clamp(opts.beatDropSec, 0.08, 30.0);
             if (opts.overlayTiming == "hook")
                 textEnable = QString(":enable='lt(t,%1)'").arg(dropT, 0, 'f', 3);
             else if (opts.overlayTiming == "drop")
@@ -6398,7 +6407,7 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
     if (hookImageInputIdx >= 0 || emblemInputIdx >= 0) {
         int workW = 1080, workH = 1440;
         computeWorkingFrameSize(opts, &workW, &workH);
-        const double dropT = std::clamp(opts.beatDropSec, 0.5, 15.0);
+        const double dropT = std::clamp(opts.beatDropSec, 0.08, 30.0);
 
         if (hookImageInputIdx >= 0) {
             isComplex = true;

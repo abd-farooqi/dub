@@ -321,13 +321,13 @@ Rectangle {
 
                             PillButton {
                                 text: "−0.1"
-                                enabled: !backend.exporting && backend.beatDropSec > 0.55
-                                onClicked: backend.beatDropSec = Math.max(0.5, backend.beatDropSec - 0.1)
+                                enabled: !backend.exporting && backend.beatDropSec > 0.09
+                                onClicked: backend.beatDropSec = Math.max(0.08, backend.beatDropSec - 0.1)
                             }
                             PillButton {
                                 text: "+0.1"
-                                enabled: !backend.exporting && backend.beatDropSec < 14.9
-                                onClicked: backend.beatDropSec = Math.min(15.0, backend.beatDropSec + 0.1)
+                                enabled: !backend.exporting && backend.beatDropSec < 29.95
+                                onClicked: backend.beatDropSec = Math.min(30.0, backend.beatDropSec + 0.1)
                             }
 
                             Item { Layout.fillWidth: true }

@@ -124,7 +124,8 @@ Rectangle {
         var t = Math.max(0.0, root.currentSeconds)
         var picked = 0
         for (var i = 0; i < list.length; i++) {
-            var s = Number(list[i].startSec)
+            var s = Number(list[i].visualStartSec)
+            if (isNaN(s)) s = Number(list[i].startSec)
             if (isNaN(s)) s = 0
             if (t >= s - 0.001)
                 picked = i
@@ -132,8 +133,12 @@ Rectangle {
                 break
         }
         var c = list[picked]
-        var cStart = Number(c.startSec) || 0.0
-        var cDur = Math.max(0.15, Number(c.duration) || 1.0)
+        var cStart = Number(c.visualStartSec)
+        if (isNaN(cStart)) cStart = Number(c.startSec) || 0.0
+        var cEnd = Number(c.endSec)
+        var cDur = (!isNaN(cEnd) && cEnd > cStart)
+            ? Math.max(0.08, cEnd - cStart)
+            : Math.max(0.15, Number(c.duration) || 1.0)
         var loc = Math.max(0.0, t - cStart)
         var p = Math.max(0.0, Math.min(1.0, loc / cDur))
         return {

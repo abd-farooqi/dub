@@ -1,6 +1,11 @@
 #include <QDir>
 #include <QFile>
 #include <QProcess>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickView>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -2129,6 +2134,233 @@ private slots:
         QVERIFY(pr.ok && pr.hasVideo && pr.hasAudio);
         QCOMPARE(pr.width, 1024);
         QCOMPARE(pr.height, 1280);
+    }
+
+    void hookClipResizingXfadeAlignmentAndRollEdgeCases() {
+        Backend backend;
+        QVERIFY(backend.loadDemoProject());
+        QVERIFY(backend.hookEnabled());
+        QCOMPARE(backend.clipTransition(), QString("flash"));
+        QVERIFY(backend.clipCount() >= 4);
+
+        // 1. Verify xfade visual alignment: non-overlapping contiguous visual slots,
+        //    Clip #0 (HOOK) ends exactly at beatDropSec, and last clip ends at videoDuration.
+        auto verifyContiguousSlots = [&](const char *ctx) {
+            const QVariantList list = backend.clips();
+            QVERIFY2(!list.isEmpty(), ctx);
+            const QVariantMap first = list.first().toMap();
+            QVERIFY2(std::abs(first.value("visualStartSec").toDouble()) < 0.001, ctx);
+            QVERIFY2(std::abs(first.value("endSec").toDouble() - first.value("duration").toDouble()) < 0.005, ctx);
+            if (backend.hookEnabled()) {
+                QVERIFY2(std::abs(first.value("endSec").toDouble() - backend.beatDropSec()) < 0.005, ctx);
+            }
+            for (int i = 1; i < list.size(); ++i) {
+                const double prevEnd = list.at(i - 1).toMap().value("endSec").toDouble();
+                const double curVisStart = list.at(i).toMap().value("visualStartSec").toDouble();
+                const double curEnd = list.at(i).toMap().value("endSec").toDouble();
+                QVERIFY2(std::abs(curVisStart - prevEnd) < 0.005, ctx);
+                QVERIFY2(curEnd > curVisStart, ctx);
+            }
+            const double lastEnd = list.last().toMap().value("endSec").toDouble();
+            QVERIFY2(std::abs(lastEnd - backend.videoDuration()) < 0.01, ctx);
+        };
+
+        verifyContiguousSlots("initial demo xfade alignment");
+
+        // 2. Verify setClipTransition & setTransitionDuration emit clipsChanged() and keep alignment.
+        QSignalSpy clipsSpy(&backend, &Backend::clipsChanged);
+        backend.setTransitionDuration(0.30);
+        QVERIFY(clipsSpy.count() >= 1);
+        verifyContiguousSlots("after transitionDuration=0.30");
+
+        clipsSpy.clear();
+        backend.setClipTransition("cut");
+        QVERIFY(clipsSpy.count() >= 1);
+        verifyContiguousSlots("after transition=cut");
+
+        clipsSpy.clear();
+        backend.setClipTransition("flash");
+        QVERIFY(clipsSpy.count() >= 1);
+        verifyContiguousSlots("after transition=flash");
+
+        // 3. Shortening Clip #0 (HOOK) below 0.5s via setClipDuration(0, ...) and setBeatDropSec(...)
+        //    must NOT snap back to 0.5s or desync beatDropSec from Clip #0 duration.
+        backend.setClipDuration(0, 0.25);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 0.25) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - 0.25) < 0.005);
+        verifyContiguousSlots("after setClipDuration(0, 0.25)");
+
+        backend.setBeatDropSec(0.15);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 0.15) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - 0.15) < 0.005);
+        verifyContiguousSlots("after setBeatDropSec(0.15)");
+
+        // Lengthening Hook past old 15s cap (up to 30s) stays synced too.
+        backend.setClipDuration(0, 18.0);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 18.0) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - 18.0) < 0.005);
+        verifyContiguousSlots("after setClipDuration(0, 18.0)");
+
+        // 4. rollClipBoundary edge cases on Clip #0 (HOOK) and inner boundaries.
+        backend.setClipDuration(0, 1.00);
+        backend.setClipDuration(1, 0.60);
+        const double sumBefore = backend.clips().at(0).toMap().value("duration").toDouble() +
+                                 backend.clips().at(1).toMap().value("duration").toDouble();
+
+        // Roll Hook shorter below 0.5s while growing Clip #1 by exact same delta.
+        backend.rollClipBoundary(0, -0.70);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 0.30) < 0.005);
+        QVERIFY(std::abs(backend.clips().at(1).toMap().value("duration").toDouble() - 1.30) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - 0.30) < 0.005);
+        QVERIFY(std::abs((backend.clips().at(0).toMap().value("duration").toDouble() +
+                          backend.clips().at(1).toMap().value("duration").toDouble()) - sumBefore) < 0.005);
+        verifyContiguousSlots("after rollClipBoundary(0, -0.70)");
+
+        // Clamping when delta exceeds available left duration (min clip dur = 0.08s).
+        backend.rollClipBoundary(0, -5.0);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - 0.08) < 0.005);
+        QVERIFY(std::abs(backend.clips().at(1).toMap().value("duration").toDouble() - (sumBefore - 0.08)) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - 0.08) < 0.005);
+        verifyContiguousSlots("after clamped negative rollClipBoundary(0, -5.0)");
+
+        // Clamping when delta exceeds available right duration (min right dur = 0.08s).
+        backend.rollClipBoundary(0, +5.0);
+        QVERIFY(std::abs(backend.clips().at(0).toMap().value("duration").toDouble() - (sumBefore - 0.08)) < 0.005);
+        QVERIFY(std::abs(backend.clips().at(1).toMap().value("duration").toDouble() - 0.08) < 0.005);
+        QVERIFY(std::abs(backend.beatDropSec() - (sumBefore - 0.08)) < 0.005);
+        verifyContiguousSlots("after clamped positive rollClipBoundary(0, +5.0)");
+
+        // Out-of-range leftIndex and tiny delta must safely no-op without emitting clipsChanged().
+        clipsSpy.clear();
+        backend.rollClipBoundary(-1, 0.2);
+        backend.rollClipBoundary(backend.clipCount() - 1, 0.2);
+        backend.rollClipBoundary(backend.clipCount() + 3, 0.2);
+        backend.rollClipBoundary(0, 0.001);
+        QCOMPARE(clipsSpy.count(), 0);
+    }
+
+    void timelineDockQmlDragNeverDropsGrabAndResizesHook() {
+        QQuickStyle::setStyle("Material");
+        Translator translator;
+        Theme theme;
+        Backend backend;
+        QVERIFY(backend.loadDemoProject());
+        QVERIFY(backend.hookEnabled());
+        QCOMPARE(backend.clipTransition(), QString("flash"));
+
+        QQuickView view;
+        view.setResizeMode(QQuickView::SizeRootObjectToView);
+        view.rootContext()->setContextProperty("translator", &translator);
+        view.rootContext()->setContextProperty("theme", &theme);
+        view.rootContext()->setContextProperty("backend", &backend);
+        view.setSource(QUrl("qrc:/TimelineDock.qml"));
+        QVERIFY2(view.status() == QQuickView::Ready, qPrintable(view.errors().isEmpty() ? QString("Not ready") : view.errors().first().toString()));
+        QVERIFY(view.errors().isEmpty());
+
+        QQuickItem *dock = view.rootObject();
+        QVERIFY(dock != nullptr);
+        dock->setProperty("totalDuration", backend.videoDuration());
+        dock->setProperty("playheadSec", 0.5);
+        view.resize(1100, 180);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        QCoreApplication::processEvents();
+
+        auto *clipsArea = dock->findChild<QQuickItem *>("clipsInteractionArea");
+        auto *dropHandle = dock->findChild<QQuickItem *>("dropHandle");
+        QVERIFY(clipsArea != nullptr);
+        QVERIFY(dropHandle != nullptr);
+        QVERIFY(clipsArea->width() > 200.0);
+
+        auto toWindowPoint = [](QQuickItem *item, qreal lx, qreal ly) {
+            return item->mapToScene(QPointF(lx, ly)).toPoint();
+        };
+
+        // 1. Drag Clip #0 (HOOK) right cut-edge handle left across 10 steps (shortening below 0.5s):
+        //    must keep grab alive, emit ZERO clipsChanged() mid-drag, update live preview, and commit ONCE on release.
+        const double totalDur0 = backend.videoDuration();
+        const double hookEnd0 = backend.clips().at(0).toMap().value("endSec").toDouble();
+        const qreal edge0X = (hookEnd0 / totalDur0) * clipsArea->width();
+        const qreal target0X = (0.35 / totalDur0) * clipsArea->width();
+        const qreal midY = clipsArea->height() * 0.5;
+
+        QSignalSpy clipsSpy(&backend, &Backend::clipsChanged);
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, toWindowPoint(clipsArea, edge0X, midY));
+        QCoreApplication::processEvents();
+        QVERIFY2(dock->property("edgeDragging").toBool(), "Pressing Hook right edge must start edgeDragging");
+        QCOMPARE(dock->property("dragClipIndex").toInt(), 0);
+
+        for (int step = 1; step <= 10; ++step) {
+            const qreal curX = edge0X + (target0X - edge0X) * (static_cast<qreal>(step) / 10.0);
+            QTest::mouseMove(&view, toWindowPoint(clipsArea, curX, midY));
+            QCoreApplication::processEvents();
+            QVERIFY2(dock->property("edgeDragging").toBool(), "Mouse grab must never drop mid-drag");
+            QCOMPARE(clipsSpy.count(), 0);
+        }
+        QVERIFY(dock->property("dragPreviewDur").toDouble() < 0.5);
+
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, toWindowPoint(clipsArea, target0X, midY));
+        QCoreApplication::processEvents();
+        QVERIFY(!dock->property("edgeDragging").toBool());
+        QCOMPARE(clipsSpy.count(), 1);
+        QVERIFY2(backend.clips().at(0).toMap().value("duration").toDouble() < 0.5,
+                 qPrintable(QString("Expected Hook shortened < 0.5s, got %1").arg(backend.clips().at(0).toMap().value("duration").toDouble())));
+        QVERIFY(std::abs(backend.beatDropSec() - backend.clips().at(0).toMap().value("duration").toDouble()) < 0.005);
+
+        // 2. Drag ▼ DROP badge right back to ~1.80s: ZERO clipsChanged mid-drag, ONE commit on release.
+        dock->setProperty("totalDuration", backend.videoDuration());
+        QCoreApplication::processEvents();
+        const double totalDur1 = backend.videoDuration();
+        const qreal pxPerSec1 = (clipsArea->width()) / totalDur1;
+        const QPoint dropStartPt = toWindowPoint(dropHandle, dropHandle->width() * 0.5, dropHandle->height() * 0.5);
+        const int deltaPx = qRound(1.40 * pxPerSec1);
+
+        clipsSpy.clear();
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, dropStartPt);
+        QCoreApplication::processEvents();
+        QVERIFY2(dock->property("dropDragging").toBool(), "Pressing DROP handle must start dropDragging");
+
+        for (int step = 1; step <= 8; ++step) {
+            const QPoint curPt(dropStartPt.x() + (deltaPx * step) / 8, dropStartPt.y());
+            QTest::mouseMove(&view, curPt);
+            QCoreApplication::processEvents();
+            QVERIFY2(dock->property("dropDragging").toBool(), "DROP drag must stay active across all moves");
+            QCOMPARE(clipsSpy.count(), 0);
+        }
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, QPoint(dropStartPt.x() + deltaPx, dropStartPt.y()));
+        QCoreApplication::processEvents();
+        QVERIFY(!dock->property("dropDragging").toBool());
+        QCOMPARE(clipsSpy.count(), 1);
+        QVERIFY2(backend.beatDropSec() > 1.3,
+                 qPrintable(QString("Expected DROP extended > 1.3s, got %1").arg(backend.beatDropSec())));
+        QVERIFY(std::abs(backend.beatDropSec() - backend.clips().at(0).toMap().value("duration").toDouble()) < 0.005);
+
+        // 3. Drag Clip #1 (#2)'s right cut-edge handle longer: works even with active xfade!
+        dock->setProperty("totalDuration", backend.videoDuration());
+        QCoreApplication::processEvents();
+        const double totalDur2 = backend.videoDuration();
+        const double c1End = backend.clips().at(1).toMap().value("endSec").toDouble();
+        const double c1DurBefore = backend.clips().at(1).toMap().value("duration").toDouble();
+        const qreal edge1X = (c1End / totalDur2) * clipsArea->width();
+        const qreal target1X = edge1X + (0.40 / totalDur2) * clipsArea->width();
+
+        clipsSpy.clear();
+        QTest::mousePress(&view, Qt::LeftButton, Qt::NoModifier, toWindowPoint(clipsArea, edge1X, midY));
+        QCoreApplication::processEvents();
+        QVERIFY(dock->property("edgeDragging").toBool());
+        QCOMPARE(dock->property("dragClipIndex").toInt(), 1);
+        for (int step = 1; step <= 6; ++step) {
+            const qreal curX = edge1X + (target1X - edge1X) * (static_cast<qreal>(step) / 6.0);
+            QTest::mouseMove(&view, toWindowPoint(clipsArea, curX, midY));
+            QCoreApplication::processEvents();
+            QVERIFY(dock->property("edgeDragging").toBool());
+            QCOMPARE(clipsSpy.count(), 0);
+        }
+        QTest::mouseRelease(&view, Qt::LeftButton, Qt::NoModifier, toWindowPoint(clipsArea, target1X, midY));
+        QCoreApplication::processEvents();
+        QVERIFY(!dock->property("edgeDragging").toBool());
+        QCOMPARE(clipsSpy.count(), 1);
+        QVERIFY(backend.clips().at(1).toMap().value("duration").toDouble() > c1DurBefore + 0.20);
     }
 
 private:
