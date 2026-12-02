@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" rx="14" fill="#FFD60A"/>
+  <!-- Film frame on left -->
+  <rect x="12" y="18" width="24" height="28" rx="4" fill="#0e0e10"/>
+  <rect x="16" y="22" width="16" height="20" rx="2" fill="#FFD60A" fill-opacity="0.22"/>
+  <polygon points="21,26 21,38 30,32" fill="#FFD60A"/>
+  <!-- Sound waves / swap waveform on right -->
+  <rect x="40" y="25" width="4" height="14" rx="2" fill="#0e0e10"/>
+  <rect x="47" y="19" width="4" height="26" rx="2" fill="#0e0e10"/>
+  <rect x="54" y="28" width="4" height="8" rx="2" fill="#0e0e10"/>
+</svg>

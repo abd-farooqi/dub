@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Dub
+Name[da]=Dub
+Comment=Replace a video's audio track from another video or audio file
+Comment[da]=Erstat en videos lydspor fra en anden video- eller lydfil
+Exec=dub %f
+Icon=dub
+Terminal=false
+Categories=AudioVideo;Video;Utility;
+MimeType=video/mp4;video/quicktime;video/x-matroska;video/webm;
+StartupWMClass=dub
