@@ -26,13 +26,15 @@ ApplicationWindow {
     property bool bookmarkDialogOpen: false
     property bool maskMode: false
     property string selectedMaskId: ""
+    property bool fxRegionMode: false
+    property string selectedFxLayerId: ""
     property bool videoHasFrame: false
     property bool safeZonesVisible: false
     property real previewPositionSec: 0.0
     property bool compareHold: false
     property bool compareToggle: false
-    readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode
-    readonly property bool usingRenderedPreview: backend.previewCacheReady && !comparingOriginal && !maskMode
+    readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode && !fxRegionMode
+    readonly property bool usingRenderedPreview: backend.previewCacheReady && !comparingOriginal && !maskMode && !fxRegionMode
 
     property bool modalOpen: helpVisible || libraryOpen || editDrawerOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
@@ -100,6 +102,48 @@ ApplicationWindow {
                 return list[i]
         }
         return null
+    }
+
+    function selectedFxLayerObj() {
+        if (selectedFxLayerId === "")
+            return null
+        var list = backend.effectLayers
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].id === selectedFxLayerId)
+                return list[i]
+        }
+        return null
+    }
+
+    function selectedFxLayerIndex() {
+        if (selectedFxLayerId === "")
+            return -1
+        var list = backend.effectLayers
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].id === selectedFxLayerId)
+                return i
+        }
+        return -1
+    }
+
+    function toggleMaskMode() {
+        win.maskMode = !win.maskMode
+        if (win.maskMode) {
+            win.fxRegionMode = false
+            win.selectedFxLayerId = ""
+            win.compareToggle = false
+        } else {
+            win.selectedMaskId = ""
+        }
+    }
+
+    function toggleFxRegionMode() {
+        win.fxRegionMode = !win.fxRegionMode
+        if (win.fxRegionMode) {
+            win.maskMode = false
+            win.selectedMaskId = ""
+            win.compareToggle = false
+        }
     }
 
     function openUrlDialog(target) {
@@ -240,6 +284,8 @@ ApplicationWindow {
             if (!backend.hasVideo) {
                 win.maskMode = false
                 win.selectedMaskId = ""
+                win.fxRegionMode = false
+                win.selectedFxLayerId = ""
                 win.videoHasFrame = false
                 win.safeZonesVisible = false
                 win.previewPositionSec = 0.0
@@ -270,6 +316,10 @@ ApplicationWindow {
             if (win.selectedMaskId !== "" && win.selectedMaskObj() === null)
                 win.selectedMaskId = ""
         }
+        function onEffectLayersChanged() {
+            if (win.selectedFxLayerId !== "" && win.selectedFxLayerObj() === null)
+                win.selectedFxLayerId = ""
+        }
         function onPreviewCacheChanged() {
             if (!backend.previewCacheReady && videoPlayer.playbackState === MediaPlayer.PlayingState &&
                 videoPlayer.source.toString().indexOf("preview_") >= 0) {
@@ -297,6 +347,8 @@ ApplicationWindow {
             else if (win.editDrawerOpen) win.editDrawerOpen = false
             else if (win.libraryOpen) win.libraryOpen = false
             else if (win.maskMode) { win.maskMode = false; win.selectedMaskId = "" }
+            else if (win.fxRegionMode) { win.fxRegionMode = false; win.selectedFxLayerId = "" }
+            else if (win.selectedFxLayerId !== "") win.selectedFxLayerId = ""
             else if (win.compareToggle) win.compareToggle = false
             else win.stopPreview()
         }
@@ -320,7 +372,7 @@ ApplicationWindow {
         sequence: "\\"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode &&
+            if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode && !win.fxRegionMode &&
                 (backend.hasVideoEdits || backend.previewCacheReady)) {
                 win.compareToggle = !win.compareToggle
             }
@@ -330,17 +382,23 @@ ApplicationWindow {
         sequence: "M"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (win.shortcutAllowed() && backend.hasVideo) {
-                win.maskMode = !win.maskMode
-                if (win.maskMode) win.compareToggle = false
-            }
+            if (win.shortcutAllowed() && backend.hasVideo)
+                win.toggleMaskMode()
+        }
+    }
+    Shortcut {
+        sequence: "F"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.shortcutAllowed() && backend.hasVideo)
+                win.toggleFxRegionMode()
         }
     }
     Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.libraryOpen = false; win.editDrawerOpen = !win.editDrawerOpen } } }
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.editDrawerOpen = false; win.libraryOpen = !win.libraryOpen } } }
     Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.openUrlDialog(backend.hasVideo ? "audio" : "video") } }
-    Shortcut { sequence: "G"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode) win.safeZonesVisible = !win.safeZonesVisible } }
+    Shortcut { sequence: "G"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode && !win.fxRegionMode) win.safeZonesVisible = !win.safeZonesVisible } }
     Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !backend.exporting) backend.saveCurrentFrame(win.currentFrameTimestamp()) } }
     Shortcut { sequence: ","; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(-1.0 / 30.0) } }
     Shortcut { sequence: "."; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(1.0 / 30.0) } }
@@ -695,6 +753,9 @@ ApplicationWindow {
                                 masks: backend.masks
                                 maskMode: win.maskMode
                                 selectedMaskId: win.selectedMaskId
+                                effectLayers: backend.effectLayers
+                                fxRegionMode: win.fxRegionMode
+                                selectedFxLayerId: win.selectedFxLayerId
                                 playing: videoPlayer.playbackState === MediaPlayer.PlayingState
                                 hasVideoFrame: win.videoHasFrame
                                 currentSeconds: win.previewPositionSec
@@ -714,11 +775,23 @@ ApplicationWindow {
                                 colorContrast: backend.colorContrast
                                 colorSaturation: backend.colorSaturation
                                 colorWarmth: backend.colorWarmth
+                                colorGamma: backend.colorGamma
+                                sharpenAmount: backend.sharpenAmount
                                 vignette: backend.vignette
+                                videoEffect: backend.videoEffect
+                                filmGrain: backend.filmGrain
+                                chromaShift: backend.chromaShift
+                                bloomAmount: backend.bloomAmount
+                                blurAmount: backend.blurAmount
+                                cinemaBars: backend.cinemaBars
+                                frameStyle: backend.frameStyle
+                                zoomLevel: backend.zoomLevel
                                 videoFadeIn: backend.videoFadeIn
                                 videoFadeOut: backend.videoFadeOut
                                 overlayText: backend.overlayText
                                 overlayPosition: backend.overlayPosition
+                                overlayStyle: backend.overlayStyle
+                                overlaySize: backend.overlaySize
                                 safeZonesVisible: win.safeZonesVisible
                                 onTogglePlayback: win.togglePreview()
                                 onMaskCreated: function(x, y, w, h) {
@@ -731,6 +804,17 @@ ApplicationWindow {
                                     backend.removeMask(maskId)
                                     if (win.selectedMaskId === maskId)
                                         win.selectedMaskId = ""
+                                }
+                                onFxRegionCreated: function(x, y, w, h) {
+                                    var id = backend.addEffectLayer("blur", 0.7, true, x, y, w, h, false, 0, 0)
+                                    if (id !== "")
+                                        win.selectedFxLayerId = id
+                                }
+                                onFxLayerSelected: function(layerId) { win.selectedFxLayerId = layerId }
+                                onFxLayerRemoveRequested: function(layerId) {
+                                    backend.removeEffectLayer(layerId)
+                                    if (win.selectedFxLayerId === layerId)
+                                        win.selectedFxLayerId = ""
                                 }
                                 onReframeOffsetDragged: function(off) { backend.reframeOffset = off }
                             }
@@ -768,6 +852,22 @@ ApplicationWindow {
                                         height: parent.height
                                         radius: 3
                                         color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.72)
+                                    }
+
+                                    // Timed FX layer span markers on the timeline
+                                    Repeater {
+                                        model: backend.effectLayers
+                                        delegate: Rectangle {
+                                            visible: modelData.hasTimeRange && playheadBar.totalDur > 0.05
+                                            property real sFrac: Math.max(0.0, Math.min(1.0, modelData.start / playheadBar.totalDur))
+                                            property real eFrac: Math.max(sFrac, Math.min(1.0, modelData.end / playheadBar.totalDur))
+                                            x: parent.width * sFrac
+                                            y: -3
+                                            width: Math.max(4, parent.width * (eFrac - sFrac))
+                                            height: modelData.id === win.selectedFxLayerId ? 4 : 3
+                                            radius: 2
+                                            color: modelData.id === win.selectedFxLayerId ? "#38bdf8" : Qt.rgba(56 / 255, 189 / 255, 248 / 255, 0.72)
+                                        }
                                     }
                                 }
 
@@ -897,7 +997,7 @@ ApplicationWindow {
                                 Button {
                                     id: guidesBtn
                                     text: qsTr("Guides")
-                                    enabled: !backend.exporting && !win.maskMode
+                                    enabled: !backend.exporting && !win.maskMode && !win.fxRegionMode
                                     implicitHeight: 28
                                     leftPadding: 8
                                     rightPadding: 8
@@ -958,7 +1058,7 @@ ApplicationWindow {
                                 Button {
                                     id: compareBtn
                                     text: qsTr("Compare")
-                                    enabled: !backend.exporting && !win.maskMode && (backend.hasVideoEdits || backend.previewCacheReady)
+                                    enabled: !backend.exporting && !win.maskMode && !win.fxRegionMode && (backend.hasVideoEdits || backend.previewCacheReady)
                                     implicitHeight: 28
                                     leftPadding: 8
                                     rightPadding: 8
@@ -1132,7 +1232,307 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Video tools row: Mask Logo + Undo/Redo + Enhance 1080p
+                            // Selected Per-Pixel / Per-Second FX Layer strip (shown only when an FX layer is selected)
+                            Rectangle {
+                                id: fxLayerBar
+                                property var activeLayer: {
+                                    var _ = backend.effectLayers
+                                    return win.selectedFxLayerObj()
+                                }
+                                property var fxOptions: {
+                                    var _ = translator.language
+                                    return [
+                                        { id: "blur", label: qsTr("Blur") },
+                                        { id: "pixel", label: qsTr("Pixelate") },
+                                        { id: "glitch", label: qsTr("Glitch") },
+                                        { id: "vhs", label: "VHS" },
+                                        { id: "bw", label: qsTr("B&W") },
+                                        { id: "warm", label: qsTr("Warm") },
+                                        { id: "cyberpunk", label: qsTr("Cyberpunk") },
+                                        { id: "sepia", label: qsTr("Sepia") },
+                                        { id: "negative", label: qsTr("Invert") },
+                                        { id: "sketch", label: qsTr("Sketch") },
+                                        { id: "vivid", label: qsTr("Vivid") },
+                                        { id: "brighten", label: qsTr("Brighten") },
+                                        { id: "darken", label: qsTr("Darken") },
+                                        { id: "grain", label: qsTr("Grain") },
+                                        { id: "chroma", label: qsTr("RGB Shift") },
+                                        { id: "bloom", label: qsTr("Bloom") }
+                                    ]
+                                }
+                                function applyLayerPatch(patch) {
+                                    var l = activeLayer
+                                    if (!l) return
+                                    backend.updateEffectLayer(
+                                        l.id,
+                                        patch.effect !== undefined ? patch.effect : l.effect,
+                                        patch.intensity !== undefined ? patch.intensity : l.intensity,
+                                        patch.hasRegion !== undefined ? patch.hasRegion : l.hasRegion,
+                                        patch.x !== undefined ? patch.x : l.x,
+                                        patch.y !== undefined ? patch.y : l.y,
+                                        patch.w !== undefined ? patch.w : l.w,
+                                        patch.h !== undefined ? patch.h : l.h,
+                                        patch.hasTimeRange !== undefined ? patch.hasTimeRange : l.hasTimeRange,
+                                        patch.start !== undefined ? patch.start : l.start,
+                                        patch.end !== undefined ? patch.end : l.end
+                                    )
+                                }
+
+                                Layout.fillWidth: true
+                                visible: activeLayer !== null
+                                implicitHeight: fxLayerCol.implicitHeight + 14
+                                radius: Math.min(4, theme.radius)
+                                color: "#151d24"
+                                border.color: "#38bdf8"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: fxLayerCol
+                                    anchors.fill: parent
+                                    anchors.margins: 7
+                                    spacing: 6
+
+                                    // Row 1: Layer # + Effect picker + Strength slider + Remove + Done
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        Label {
+                                            text: "FX #" + (win.selectedFxLayerIndex() + 1)
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                            font.family: "monospace"
+                                            color: "#38bdf8"
+                                        }
+
+                                        ComboBox {
+                                            id: fxTypeCombo
+                                            Layout.preferredWidth: 118
+                                            implicitHeight: 28
+                                            font.pixelSize: 11
+                                            model: fxLayerBar.fxOptions
+                                            textRole: "label"
+                                            valueRole: "id"
+                                            currentIndex: {
+                                                if (!fxLayerBar.activeLayer) return 0
+                                                for (var i = 0; i < fxLayerBar.fxOptions.length; i++) {
+                                                    if (fxLayerBar.fxOptions[i].id === fxLayerBar.activeLayer.effect)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: function(idx) {
+                                                if (idx >= 0 && idx < fxLayerBar.fxOptions.length)
+                                                    fxLayerBar.applyLayerPatch({ effect: fxLayerBar.fxOptions[idx].id })
+                                            }
+                                        }
+
+                                        Slider {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 24
+                                            from: 0.1
+                                            to: 1.0
+                                            stepSize: 0.05
+                                            value: fxLayerBar.activeLayer ? fxLayerBar.activeLayer.intensity : 0.7
+                                            onMoved: fxLayerBar.applyLayerPatch({ intensity: value })
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 32
+                                            horizontalAlignment: Text.AlignRight
+                                            font.pixelSize: 10
+                                            font.family: "monospace"
+                                            color: "#9a9aa6"
+                                            text: fxLayerBar.activeLayer ? Math.round(fxLayerBar.activeLayer.intensity * 100) + "%" : ""
+                                        }
+
+                                        Button {
+                                            text: qsTr("Remove")
+                                            flat: true
+                                            implicitHeight: 26
+                                            leftPadding: 6
+                                            rightPadding: 6
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            font.pixelSize: 11
+                                            onClicked: {
+                                                if (fxLayerBar.activeLayer) {
+                                                    var id = fxLayerBar.activeLayer.id
+                                                    backend.removeEffectLayer(id)
+                                                    if (win.selectedFxLayerId === id)
+                                                        win.selectedFxLayerId = ""
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "×"
+                                            flat: true
+                                            implicitWidth: 26
+                                            implicitHeight: 26
+                                            leftPadding: 0
+                                            rightPadding: 0
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            font.pixelSize: 14
+                                            onClicked: { win.selectedFxLayerId = ""; win.fxRegionMode = false }
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Done editing layer")
+                                        }
+                                    }
+
+                                    // Row 2: Where (Pixel Box vs Full Frame)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 5
+
+                                        CheckBox {
+                                            id: fxPxCheck
+                                            text: qsTr("Pixels")
+                                            checked: fxLayerBar.activeLayer ? fxLayerBar.activeLayer.hasRegion : false
+                                            font.pixelSize: 11
+                                            implicitHeight: 26
+                                            padding: 0
+                                            onToggled: fxLayerBar.applyLayerPatch({ hasRegion: checked })
+                                        }
+
+                                        RowLayout {
+                                            visible: fxPxCheck.checked
+                                            spacing: 4
+                                            Label { text: "X"; font.pixelSize: 10; color: "#8e8e98" }
+                                            TextField {
+                                                Layout.preferredWidth: 46; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? String(fxLayerBar.activeLayer.x) : "0"
+                                                onEditingFinished: { var v = parseInt(text, 10); if (!isNaN(v)) fxLayerBar.applyLayerPatch({ hasRegion: true, x: v }) }
+                                            }
+                                            Label { text: "Y"; font.pixelSize: 10; color: "#8e8e98" }
+                                            TextField {
+                                                Layout.preferredWidth: 46; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? String(fxLayerBar.activeLayer.y) : "0"
+                                                onEditingFinished: { var v = parseInt(text, 10); if (!isNaN(v)) fxLayerBar.applyLayerPatch({ hasRegion: true, y: v }) }
+                                            }
+                                            Label { text: "W"; font.pixelSize: 10; color: "#8e8e98" }
+                                            TextField {
+                                                Layout.preferredWidth: 46; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? String(fxLayerBar.activeLayer.w) : "100"
+                                                onEditingFinished: { var v = parseInt(text, 10); if (!isNaN(v) && v >= 1) fxLayerBar.applyLayerPatch({ hasRegion: true, w: v }) }
+                                            }
+                                            Label { text: "H"; font.pixelSize: 10; color: "#8e8e98" }
+                                            TextField {
+                                                Layout.preferredWidth: 46; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? String(fxLayerBar.activeLayer.h) : "100"
+                                                onEditingFinished: { var v = parseInt(text, 10); if (!isNaN(v) && v >= 1) fxLayerBar.applyLayerPatch({ hasRegion: true, h: v }) }
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    // Row 3: When (Timed Seconds + In/Out playhead capture)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 5
+
+                                        CheckBox {
+                                            id: fxTimeCheck
+                                            text: qsTr("Seconds")
+                                            checked: fxLayerBar.activeLayer ? fxLayerBar.activeLayer.hasTimeRange : false
+                                            font.pixelSize: 11
+                                            implicitHeight: 26
+                                            padding: 0
+                                            onToggled: {
+                                                if (!fxLayerBar.activeLayer) return
+                                                var dur = Math.max(0.2, backend.videoDuration)
+                                                var s = checked ? Math.min(Math.max(0, win.currentFrameTimestamp()), Math.max(0, dur - 0.2)) : 0
+                                                var e = checked ? Math.min(dur, s + Math.min(2.0, dur)) : 0
+                                                fxLayerBar.applyLayerPatch({ hasTimeRange: checked, start: s, end: Math.max(s + 0.1, e) })
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            visible: fxTimeCheck.checked
+                                            spacing: 4
+                                            TextField {
+                                                id: fxStartField
+                                                Layout.preferredWidth: 50; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? Number(fxLayerBar.activeLayer.start).toFixed(1) : "0.0"
+                                                onEditingFinished: {
+                                                    if (!fxLayerBar.activeLayer) return
+                                                    var s = win.parseSimpleTime(text, fxLayerBar.activeLayer.start)
+                                                    var e = win.parseSimpleTime(fxEndField.text, fxLayerBar.activeLayer.end)
+                                                    fxLayerBar.applyLayerPatch({ hasTimeRange: true, start: s, end: Math.max(s + 0.1, e) })
+                                                }
+                                            }
+                                            Label { text: "–"; font.pixelSize: 10; color: "#8e8e98" }
+                                            TextField {
+                                                id: fxEndField
+                                                Layout.preferredWidth: 50; implicitHeight: 24; font.pixelSize: 11; font.family: "monospace"
+                                                leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0; horizontalAlignment: Text.AlignHCenter
+                                                text: fxLayerBar.activeLayer ? Number(fxLayerBar.activeLayer.end).toFixed(1) : "2.0"
+                                                onEditingFinished: {
+                                                    if (!fxLayerBar.activeLayer) return
+                                                    var s = win.parseSimpleTime(fxStartField.text, fxLayerBar.activeLayer.start)
+                                                    var e = win.parseSimpleTime(text, fxLayerBar.activeLayer.end)
+                                                    fxLayerBar.applyLayerPatch({ hasTimeRange: true, start: s, end: Math.max(s + 0.1, e) })
+                                                }
+                                            }
+                                            Button {
+                                                id: fxInBtn
+                                                text: qsTr("In")
+                                                implicitHeight: 24
+                                                leftPadding: 8; rightPadding: 8; topPadding: 0; bottomPadding: 0
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Set start to current playhead second")
+                                                onClicked: {
+                                                    if (!fxLayerBar.activeLayer) return
+                                                    var s = win.currentFrameTimestamp()
+                                                    var e = Math.max(s + 0.2, fxLayerBar.activeLayer.end)
+                                                    fxLayerBar.applyLayerPatch({ hasTimeRange: true, start: s, end: Math.min(Math.max(s + 0.1, e), Math.max(0.2, backend.videoDuration)) })
+                                                }
+                                                contentItem: Label {
+                                                    text: fxInBtn.text; font.pixelSize: 11; color: "#d6d6de"
+                                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                }
+                                                background: Rectangle {
+                                                    radius: 3; color: fxInBtn.hovered ? "#273340" : "#1d2732"
+                                                    border.color: "#33475b"; border.width: 1
+                                                }
+                                            }
+                                            Button {
+                                                id: fxOutBtn
+                                                text: qsTr("Out")
+                                                implicitHeight: 24
+                                                leftPadding: 8; rightPadding: 8; topPadding: 0; bottomPadding: 0
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Set end to current playhead second")
+                                                onClicked: {
+                                                    if (!fxLayerBar.activeLayer) return
+                                                    var e = Math.max(0.1, win.currentFrameTimestamp())
+                                                    var s = Math.min(fxLayerBar.activeLayer.start, Math.max(0.0, e - 0.1))
+                                                    fxLayerBar.applyLayerPatch({ hasTimeRange: true, start: s, end: Math.max(s + 0.1, e) })
+                                                }
+                                                contentItem: Label {
+                                                    text: fxOutBtn.text; font.pixelSize: 11; color: "#d6d6de"
+                                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                                }
+                                                background: Rectangle {
+                                                    radius: 3; color: fxOutBtn.hovered ? "#273340" : "#1d2732"
+                                                    border.color: "#33475b"; border.width: 1
+                                                }
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+
+                            // Video tools row: Mask Logo + FX Area + Undo/Redo + Enhance 1080p + Effects
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 6
@@ -1144,9 +1544,9 @@ ApplicationWindow {
                                         : qsTr("Mask Logo")
                                     enabled: !backend.exporting
                                     implicitHeight: 32
-                                    leftPadding: 10
-                                    rightPadding: 10
-                                    onClicked: win.maskMode = !win.maskMode
+                                    leftPadding: 9
+                                    rightPadding: 9
+                                    onClicked: win.toggleMaskMode()
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Draw rectangles to remove logos or captions (M)")
                                     contentItem: Label {
@@ -1161,6 +1561,34 @@ ApplicationWindow {
                                         radius: Math.min(4, theme.radius)
                                         color: win.maskMode ? theme.accent : (maskToggleBtn.hovered ? "#252530" : "#1d1d25")
                                         border.color: win.maskMode ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
+                                Button {
+                                    id: fxRegionBtn
+                                    text: backend.effectLayers.length > 0
+                                        ? qsTr("FX Area (%1)").arg(backend.effectLayers.length)
+                                        : qsTr("FX Area")
+                                    enabled: !backend.exporting
+                                    implicitHeight: 32
+                                    leftPadding: 9
+                                    rightPadding: 9
+                                    onClicked: win.toggleFxRegionMode()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Draw any pixel region & second range for targeted FX (F)")
+                                    contentItem: Label {
+                                        text: fxRegionBtn.text
+                                        font.pixelSize: 12
+                                        font.weight: win.fxRegionMode ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: win.fxRegionMode ? "#0b1117" : (backend.effectLayers.length > 0 ? "#38bdf8" : "#d6d6de")
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: win.fxRegionMode ? "#38bdf8" : (fxRegionBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: (win.fxRegionMode || backend.effectLayers.length > 0) ? "#38bdf8" : "#32323e"
                                         border.width: 1
                                     }
                                 }
@@ -1204,8 +1632,8 @@ ApplicationWindow {
                                 Button {
                                     id: editDrawerBtn
                                     text: backend.activeEditCount > 0
-                                        ? qsTr("Edit (%1)").arg(backend.activeEditCount)
-                                        : qsTr("Edit")
+                                        ? qsTr("Effects (%1)").arg(backend.activeEditCount)
+                                        : qsTr("Effects")
                                     enabled: !backend.exporting
                                     implicitHeight: 32
                                     leftPadding: 10
@@ -1215,7 +1643,7 @@ ApplicationWindow {
                                         win.editDrawerOpen = true
                                     }
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Speed, reframe, color, fades, stabilization & text (E)")
+                                    ToolTip.text: qsTr("Recipes, color, visual FX, motion, audio FX & text (E)")
                                     contentItem: Label {
                                         text: editDrawerBtn.text
                                         font.pixelSize: 12
@@ -1233,7 +1661,7 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Compact active-edit chips (click any chip to open Edit Drawer)
+                            // Compact active-edit chips (click any chip to jump directly to its Edit Drawer tab)
                             Flow {
                                 id: activeChipsFlow
                                 Layout.fillWidth: true
@@ -1246,60 +1674,85 @@ ApplicationWindow {
                                         var spdStr = Number(backend.playbackSpeed.toFixed(2)) + "×"
                                         if (backend.playbackSpeed < 0.99 && backend.smoothSlowMo !== "off")
                                             spdStr += backend.smoothSlowMo === "optical" ? " · " + qsTr("Flow") : " · 60fps"
-                                        list.push(spdStr)
+                                        list.push({ label: spdStr, tab: 3 })
                                     }
                                     if (backend.speedRampEnabled)
-                                        list.push(qsTr("Ramp %1×").arg(Number(backend.rampSpeed.toFixed(2))))
+                                        list.push({ label: qsTr("Ramp %1×").arg(Number(backend.rampSpeed.toFixed(2))), tab: 3 })
+                                    if (backend.zoomLevel > 1.01)
+                                        list.push({ label: qsTr("Zoom %1×").arg(Number(backend.zoomLevel.toFixed(2))), tab: 3 })
+                                    if (backend.cameraMotion !== "none")
+                                        list.push({ label: qsTr("Motion"), tab: 3 })
                                     if (backend.aspectRatio !== "original")
-                                        list.push(backend.reframeMode === "blur"
-                                                  ? qsTr("%1 Blur").arg(backend.aspectRatio)
-                                                  : backend.aspectRatio)
+                                        list.push({ label: backend.reframeMode === "blur" ? qsTr("%1 Blur").arg(backend.aspectRatio) : backend.aspectRatio, tab: 3 })
                                     if (backend.flipHorizontal)
-                                        list.push(qsTr("Flip"))
+                                        list.push({ label: qsTr("Flip"), tab: 3 })
                                     if (backend.rotateDegrees !== 0)
-                                        list.push(backend.rotateDegrees + "°")
+                                        list.push({ label: backend.rotateDegrees + "°", tab: 3 })
                                     if (backend.colorPreset !== "none") {
                                         var presets = {
-                                            "warm": qsTr("Warm"),
-                                            "moody": qsTr("Moody"),
-                                            "vivid": qsTr("Vivid"),
-                                            "crisp": qsTr("Crisp"),
-                                            "bw": qsTr("B&W")
+                                            "warm": qsTr("Warm"), "moody": qsTr("Moody"), "vivid": qsTr("Vivid"),
+                                            "crisp": qsTr("Crisp"), "bw": qsTr("B&W"), "teal_orange": qsTr("Teal & Orange"),
+                                            "vintage": qsTr("Vintage"), "cyberpunk": qsTr("Cyberpunk"), "noir": qsTr("Noir"),
+                                            "sepia": qsTr("Sepia"), "pastel": qsTr("Pastel"), "golden": qsTr("Golden Hour")
                                         }
-                                        list.push(presets[backend.colorPreset] || backend.colorPreset)
+                                        list.push({ label: presets[backend.colorPreset] || backend.colorPreset, tab: 1 })
                                     }
                                     if (backend.vignette)
-                                        list.push(qsTr("Vignette"))
+                                        list.push({ label: qsTr("Vignette"), tab: 1 })
                                     if (Math.abs(backend.colorBrightness) > 0.005 || Math.abs(backend.colorContrast) > 0.005 ||
-                                        Math.abs(backend.colorSaturation) > 0.005 || Math.abs(backend.colorWarmth) > 0.005)
-                                        list.push(qsTr("Color"))
+                                        Math.abs(backend.colorSaturation) > 0.005 || Math.abs(backend.colorWarmth) > 0.005 ||
+                                        Math.abs(backend.colorGamma) > 0.005 || Math.abs(backend.sharpenAmount) > 0.01)
+                                        list.push({ label: qsTr("Color"), tab: 1 })
                                     if (backend.lutPath !== "")
-                                        list.push("LUT")
-                                    if (backend.removeSilence)
-                                        list.push(qsTr("Jump-Cut"))
-                                    if (backend.cleanSpeech)
-                                        list.push(qsTr("Clean Speech"))
-                                    if (backend.autoDuck)
-                                        list.push(qsTr("Auto-Duck"))
+                                        list.push({ label: "LUT", tab: 1 })
+                                    if (backend.videoEffect !== "none") {
+                                        var fxNames = {
+                                            "vhs": "VHS", "glitch": qsTr("Glitch"), "dreamy": qsTr("Dreamy"),
+                                            "pixel": qsTr("Pixel"), "sketch": qsTr("Sketch"), "trails": qsTr("Trails"),
+                                            "mirror": qsTr("Mirror"), "negative": qsTr("Invert")
+                                        }
+                                        list.push({ label: fxNames[backend.videoEffect] || backend.videoEffect, tab: 2 })
+                                    }
+                                    if (backend.effectLayers.length > 0)
+                                        list.push({ label: qsTr("FX Layers (%1)").arg(backend.effectLayers.length), tab: 2 })
+                                    if (backend.filmGrain > 0.01) list.push({ label: qsTr("Grain"), tab: 2 })
+                                    if (backend.chromaShift > 0.01) list.push({ label: qsTr("RGB Shift"), tab: 2 })
+                                    if (backend.bloomAmount > 0.01) list.push({ label: qsTr("Bloom"), tab: 2 })
+                                    if (backend.blurAmount > 0.01) list.push({ label: qsTr("Blur"), tab: 2 })
+                                    if (backend.cinemaBars) list.push({ label: qsTr("2.35:1 Bars"), tab: 2 })
+                                    if (backend.frameStyle !== "none") list.push({ label: qsTr("Frame"), tab: 2 })
+                                    if (backend.removeSilence) list.push({ label: qsTr("Jump-Cut"), tab: 4 })
+                                    if (backend.cleanSpeech) list.push({ label: qsTr("Clean Speech"), tab: 4 })
+                                    if (backend.autoDuck) list.push({ label: qsTr("Auto-Duck"), tab: 4 })
+                                    if (backend.audioEffect !== "none") {
+                                        var afxNames = {
+                                            "reverb": qsTr("Reverb"), "hall": qsTr("Hall"), "slowed_reverb": qsTr("Slowed+Reverb"),
+                                            "lofi": qsTr("Lo-Fi"), "telephone": qsTr("Phone"), "bass_boost": qsTr("Bass Boost"),
+                                            "wide": qsTr("Wide"), "underwater": qsTr("Underwater"), "robot": qsTr("Flanger")
+                                        }
+                                        list.push({ label: afxNames[backend.audioEffect] || backend.audioEffect, tab: 4 })
+                                    }
+                                    if (backend.audioPitch !== 0)
+                                        list.push({ label: (backend.audioPitch > 0 ? "+" : "") + backend.audioPitch + "st", tab: 4 })
                                     if (backend.videoFadeIn || backend.videoFadeOut)
-                                        list.push(qsTr("Fade"))
+                                        list.push({ label: qsTr("Fade"), tab: 1 })
                                     if (backend.playbackMode === "reverse")
-                                        list.push(qsTr("Reverse"))
+                                        list.push({ label: qsTr("Reverse"), tab: 3 })
                                     else if (backend.playbackMode === "boomerang")
-                                        list.push(qsTr("Boomerang"))
+                                        list.push({ label: qsTr("Boomerang"), tab: 3 })
                                     if (backend.freezeStartSec > 0.01 || backend.freezeEndSec > 0.01)
-                                        list.push(qsTr("Freeze"))
+                                        list.push({ label: qsTr("Freeze"), tab: 3 })
                                     if (backend.stabilizeVideo)
-                                        list.push(qsTr("Stab"))
+                                        list.push({ label: qsTr("Stab"), tab: 3 })
                                     if (backend.overlayText.trim() !== "")
-                                        list.push(qsTr("Text"))
+                                        list.push({ label: qsTr("Text"), tab: 5 })
                                     if (backend.subtitlePath !== "")
-                                        list.push(qsTr("Subs"))
+                                        list.push({ label: qsTr("Subs"), tab: 5 })
                                     if (backend.useHardwareEncode && backend.hwEncoderAvailable)
-                                        list.push("GPU")
+                                        list.push({ label: "GPU", tab: 5 })
                                     return list
                                 }
-                                visible: chipList.length > 0
+                                visible: chipList.length > 0 && !fxLayerBar.visible && !maskTimingBar.visible
 
                                 Repeater {
                                     model: activeChipsFlow.chipList
@@ -1314,7 +1767,7 @@ ApplicationWindow {
                                         Label {
                                             id: chipLbl
                                             anchors.centerIn: parent
-                                            text: modelData
+                                            text: modelData.label
                                             font.pixelSize: 10
                                             font.weight: Font.Medium
                                             color: theme.accent
@@ -1327,6 +1780,7 @@ ApplicationWindow {
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
                                                 win.libraryOpen = false
+                                                editDrawer.activeTab = modelData.tab
                                                 win.editDrawerOpen = true
                                             }
                                         }
@@ -2337,10 +2791,23 @@ ApplicationWindow {
             }
         }
 
-        // Slide-over Video Edits Drawer (E)
+        // Slide-over Video Edits & Effects Drawer (E)
         EditDrawer {
+            id: editDrawer
+            objectName: "editDrawer"
             drawerOpen: win.editDrawerOpen
+            currentPlayheadSec: win.currentFrameTimestamp()
+            selectedFxLayerId: win.selectedFxLayerId
             onCloseRequested: win.editDrawerOpen = false
+            onDrawFxRegionRequested: {
+                win.editDrawerOpen = false
+                if (!win.fxRegionMode)
+                    win.toggleFxRegionMode()
+            }
+            onSelectFxLayerRequested: function(layerId) {
+                win.selectedFxLayerId = layerId
+                win.editDrawerOpen = false
+            }
         }
 
         // Paste URL Dialog (U)
@@ -2643,6 +3110,7 @@ ApplicationWindow {
                                     { k: "\\", d: qsTr("Compare before / after (toggle original)") },
                                     { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
                                     { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
+                                    { k: "F", d: qsTr("Draw pixel region & second range for targeted FX") },
                                     { k: "E", d: qsTr("Toggle video edits & recipes drawer") },
                                     { k: "Ctrl+Z", d: qsTr("Undo edit (Ctrl+Shift+Z: redo)") },
                                     { k: "B", d: qsTr("Bookmark current audio & start timestamp") },

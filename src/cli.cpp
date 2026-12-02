@@ -38,14 +38,27 @@ struct ParsedCliOptions {
     QString overlayTextArg;
     QString overlayPosArg;
     bool overlayPosSet = false;
+    QString overlayStyleArg;
+    bool overlayStyleSet = false;
+    QString overlaySizeArg;
+    bool overlaySizeSet = false;
     QString subtitleArg;
     QString lutArg;
+    QString fxArg;
+    bool fxSet = false;
+    QString frameStyleArg;
+    bool frameStyleSet = false;
+    QString motionArg;
+    bool motionSet = false;
+    QString audioFxArg;
+    bool audioFxSet = false;
     QString formatArg;
     bool formatSet = false;
     QString transitionArg;
     bool transitionSet = false;
     QString frameTimeArg;
     QStringList extraClips;
+    QStringList fxLayerSpecs;
 
     double origVol = 0.0;
     bool origVolSet = false;
@@ -73,6 +86,27 @@ struct ParsedCliOptions {
     bool saturationSet = false;
     double warmth = 0.0;
     bool warmthSet = false;
+    double gamma = 0.0;
+    bool gammaSet = false;
+    double sharpen = 0.0;
+    bool sharpenSet = false;
+    double filmGrain = 0.0;
+    bool filmGrainSet = false;
+    double chromaShift = 0.0;
+    bool chromaShiftSet = false;
+    double bloom = 0.0;
+    bool bloomSet = false;
+    double blur = 0.0;
+    bool blurSet = false;
+    double zoom = 1.0;
+    bool zoomSet = false;
+    int audioPitch = 0;
+    bool audioPitchSet = false;
+    double audioBass = 0.0;
+    bool audioBassSet = false;
+    double audioTreble = 0.0;
+    bool audioTrebleSet = false;
+    bool cinemaBars = false;
 
     bool fadeIn = false;
     bool fadeOut = false;
@@ -114,6 +148,10 @@ void printUsage(FILE *stream) {
         "    --normalize              Loudness normalization (-14 LUFS)\n"
         "    --clean-speech           One-click voice cleanup (highpass + afftdn + speechnorm)\n"
         "    --auto-duck              Sidechain auto-duck music under speech\n"
+        "    --audio-fx none|reverb|hall|slowed_reverb|lofi|telephone|bass_boost|wide|underwater|robot\n"
+        "    --pitch -6..6            Pitch shift in semitones\n"
+        "    --bass -10..10           Bass EQ gain in dB\n"
+        "    --treble -10..10         Treble EQ gain in dB\n"
         "    --isolate-vocals         AI vocal isolation (demucs / audio-separator)\n"
         "  Video edits:\n"
         "    --clip FILE              Append extra clip to stitch (repeatable)\n"
@@ -131,17 +169,27 @@ void printUsage(FILE *stream) {
         "    --flip                   Mirror horizontally\n"
         "    --rotate 0|90|180|270    Rotate clockwise\n"
         "    --video-fade-in / --video-fade-out\n"
-        "    --color none|warm|moody|vivid|crisp|bw\n"
+        "    --color none|warm|moody|vivid|crisp|bw|teal_orange|vintage|cyberpunk|noir|sepia|pastel|golden\n"
         "    --brightness -0.5..0.5   Custom brightness adjustment\n"
         "    --contrast -0.5..0.5     Custom contrast adjustment\n"
         "    --saturation -1..1       Custom saturation adjustment\n"
         "    --warmth -1..1           Custom warmth/coolness adjustment\n"
+        "    --gamma -0.5..0.5        Exposure / gamma adjustment\n"
+        "    --sharpen -1..1          Sharpen (+) or soft focus (-)\n"
         "    --lut FILE               Apply .cube 3D LUT\n"
         "    --vignette               Add subtle vignette\n"
+        "    --fx none|vhs|glitch|dreamy|pixel|sketch|trails|mirror|negative\n"
+        "    --fx-layer SPEC          Targeted per-pixel / per-second effect layer (repeatable)\n"
+        "                             e.g. type=pixel:x=40:y=30:w=120:h=80:start=1.0:end=3.5:intensity=0.8\n"
+        "    --grain 0..1 --chroma 0..1 --bloom 0..1 --blur 0..1\n"
+        "    --cinema-bars            Add 2.35:1 cinema letterbox bars\n"
+        "    --frame-style none|thin|polaroid|film\n"
+        "    --zoom 1.0..2.0          Static zoom punch-in\n"
+        "    --motion none|zoom_in|zoom_out|pan_left|pan_right|shake|pulse\n"
         "    --reverse / --boomerang  Reverse or forward+reverse boomerang\n"
         "    --freeze-start 0..3 --freeze-end 0..3\n"
         "    --stabilize              2-pass camera stabilization (vidstab)\n"
-        "    --text TEXT [--text-pos top|center|bottom]\n"
+        "    --text TEXT [--text-pos top|center|bottom] [--text-style pill|bold|neon|minimal|cinema] [--text-size small|medium|large]\n"
         "    --subtitles FILE         Burn .srt or .ass subtitles\n"
         "    --hw-encode              Use GPU H.264 encoder with libx264 fallback\n"
         "  Output:\n"
@@ -191,8 +239,24 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--contrast") { o.contrast = nextVal().toDouble(); o.contrastSet = true; }
         else if (a == "--saturation") { o.saturation = nextVal().toDouble(); o.saturationSet = true; }
         else if (a == "--warmth") { o.warmth = nextVal().toDouble(); o.warmthSet = true; }
+        else if (a == "--gamma") { o.gamma = nextVal().toDouble(); o.gammaSet = true; }
+        else if (a == "--sharpen") { o.sharpen = nextVal().toDouble(); o.sharpenSet = true; }
         else if (a == "--lut") { o.lutArg = nextVal(); }
         else if (a == "--vignette") { o.vignette = true; }
+        else if (a == "--fx") { o.fxArg = nextVal(); o.fxSet = true; }
+        else if (a == "--fx-layer") { o.fxLayerSpecs << nextVal(); }
+        else if (a == "--grain") { o.filmGrain = nextVal().toDouble(); o.filmGrainSet = true; }
+        else if (a == "--chroma") { o.chromaShift = nextVal().toDouble(); o.chromaShiftSet = true; }
+        else if (a == "--bloom") { o.bloom = nextVal().toDouble(); o.bloomSet = true; }
+        else if (a == "--blur") { o.blur = nextVal().toDouble(); o.blurSet = true; }
+        else if (a == "--cinema-bars") { o.cinemaBars = true; }
+        else if (a == "--frame-style") { o.frameStyleArg = nextVal(); o.frameStyleSet = true; }
+        else if (a == "--zoom") { o.zoom = nextVal().toDouble(); o.zoomSet = true; }
+        else if (a == "--motion") { o.motionArg = nextVal(); o.motionSet = true; }
+        else if (a == "--audio-fx") { o.audioFxArg = nextVal(); o.audioFxSet = true; }
+        else if (a == "--pitch") { o.audioPitch = nextVal().toInt(); o.audioPitchSet = true; }
+        else if (a == "--bass") { o.audioBass = nextVal().toDouble(); o.audioBassSet = true; }
+        else if (a == "--treble") { o.audioTreble = nextVal().toDouble(); o.audioTrebleSet = true; }
         else if (a == "--reverse") { o.playbackModeArg = "reverse"; o.playbackModeSet = true; }
         else if (a == "--boomerang") { o.playbackModeArg = "boomerang"; o.playbackModeSet = true; }
         else if (a == "--freeze-start") { o.freezeStart = nextVal().toDouble(); o.freezeStartSet = true; }
@@ -200,6 +264,8 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--stabilize") { o.stabilize = true; }
         else if (a == "--text") { o.overlayTextArg = nextVal(); }
         else if (a == "--text-pos") { o.overlayPosArg = nextVal(); o.overlayPosSet = true; }
+        else if (a == "--text-style") { o.overlayStyleArg = nextVal(); o.overlayStyleSet = true; }
+        else if (a == "--text-size") { o.overlaySizeArg = nextVal(); o.overlaySizeSet = true; }
         else if (a == "--subtitles") { o.subtitleArg = nextVal(); }
         else if (a == "--hw-encode") { o.hwEncode = true; }
         else if (a == "--fade-in") { o.fadeIn = true; }
@@ -316,6 +382,8 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
     if (o.contrastSet) backend.setColorContrast(o.contrast);
     if (o.saturationSet) backend.setColorSaturation(o.saturation);
     if (o.warmthSet) backend.setColorWarmth(o.warmth);
+    if (o.gammaSet) backend.setColorGamma(o.gamma);
+    if (o.sharpenSet) backend.setSharpenAmount(o.sharpen);
     if (!o.lutArg.isEmpty()) {
         backend.setLutPath(o.lutArg);
         if (backend.lutPath().isEmpty()) {
@@ -324,6 +392,60 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
         }
     }
     if (o.vignette) backend.setVignette(true);
+    if (o.fxSet) backend.setVideoEffect(o.fxArg);
+    for (const QString &spec : o.fxLayerSpecs) {
+        QString type = "blur";
+        double intensity = 0.7;
+        bool hasX = false, hasY = false, hasW = false, hasH = false;
+        int x = 0, y = 0, w = 0, h = 0;
+        bool hasStart = false, hasEnd = false;
+        double start = 0.0, end = 0.0;
+
+        const QStringList tokens = spec.split(QChar(':'), Qt::SkipEmptyParts);
+        for (const QString &tok : tokens) {
+            const int eq = tok.indexOf('=');
+            if (eq <= 0)
+                continue;
+            const QString k = tok.left(eq).trimmed().toLower();
+            const QString v = tok.mid(eq + 1).trimmed();
+            if (k == "type" || k == "effect" || k == "fx") {
+                type = v.toLower();
+            } else if (k == "intensity" || k == "strength" || k == "amt") {
+                intensity = v.toDouble();
+            } else if (k == "x") {
+                x = v.toInt(&hasX);
+            } else if (k == "y") {
+                y = v.toInt(&hasY);
+            } else if (k == "w") {
+                w = v.toInt(&hasW);
+            } else if (k == "h") {
+                h = v.toInt(&hasH);
+            } else if (k == "start" || k == "s") {
+                start = Backend::parseTime(v, &hasStart);
+            } else if (k == "end" || k == "e") {
+                end = Backend::parseTime(v, &hasEnd);
+            }
+        }
+        if (!Backend::isValidLayerEffect(type)) {
+            if (errorOut) *errorOut = QString("Invalid --fx-layer effect type: %1").arg(type);
+            return false;
+        }
+        const bool hasRegion = hasW && hasH && w >= 1 && h >= 1;
+        const bool hasTime = (hasStart || hasEnd) && (end > start);
+        backend.addEffectLayer(type, intensity, hasRegion, hasX ? x : 0, hasY ? y : 0, w, h, hasTime, start, end);
+    }
+    if (o.filmGrainSet) backend.setFilmGrain(o.filmGrain);
+    if (o.chromaShiftSet) backend.setChromaShift(o.chromaShift);
+    if (o.bloomSet) backend.setBloomAmount(o.bloom);
+    if (o.blurSet) backend.setBlurAmount(o.blur);
+    if (o.cinemaBars) backend.setCinemaBars(true);
+    if (o.frameStyleSet) backend.setFrameStyle(o.frameStyleArg);
+    if (o.zoomSet) backend.setZoomLevel(o.zoom);
+    if (o.motionSet) backend.setCameraMotion(o.motionArg);
+    if (o.audioFxSet) backend.setAudioEffect(o.audioFxArg);
+    if (o.audioPitchSet) backend.setAudioPitch(o.audioPitch);
+    if (o.audioBassSet) backend.setAudioBass(o.audioBass);
+    if (o.audioTrebleSet) backend.setAudioTreble(o.audioTreble);
     if (o.playbackModeSet) backend.setPlaybackMode(o.playbackModeArg);
     if (o.freezeStartSet) backend.setFreezeStartSec(o.freezeStart);
     if (o.freezeEndSet) backend.setFreezeEndSec(o.freezeEnd);
@@ -338,6 +460,10 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
         backend.setOverlayText(o.overlayTextArg);
         if (o.overlayPosSet)
             backend.setOverlayPosition(o.overlayPosArg);
+        if (o.overlayStyleSet)
+            backend.setOverlayStyle(o.overlayStyleArg);
+        if (o.overlaySizeSet)
+            backend.setOverlaySize(o.overlaySizeArg);
     }
     if (!o.subtitleArg.isEmpty()) {
         backend.setSubtitlePath(o.subtitleArg);

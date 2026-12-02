@@ -775,8 +775,8 @@ private slots:
 
         {
             EditRecipes recipes(jsonPath);
-            // 3 built-in starter recipes present by default
-            QCOMPARE(recipes.recipes().size(), 3);
+            // 6 built-in starter recipes present by default
+            QCOMPARE(recipes.recipes().size(), 6);
             QCOMPARE(recipes.userRecipeCount(), 0);
             QVERIFY(recipes.recipes().at(0).toMap().value("builtIn").toBool());
             // Built-in recipes are read-only and cannot be deleted
@@ -812,14 +812,14 @@ private slots:
             const QString savedId = recipes.saveFromBackend("Warm Portrait", &backend);
             QVERIFY(!savedId.isEmpty());
             QCOMPARE(recipes.userRecipeCount(), 1);
-            QCOMPARE(recipes.recipes().size(), 4);
+            QCOMPARE(recipes.recipes().size(), 7);
             QVERIFY(QFileInfo::exists(jsonPath));
         }
 
         // Reload from disk and verify custom recipe persisted and applies cleanly
         EditRecipes reloaded(jsonPath);
         QCOMPARE(reloaded.userRecipeCount(), 1);
-        QCOMPARE(reloaded.recipes().size(), 4);
+        QCOMPARE(reloaded.recipes().size(), 7);
 
         QString customId;
         for (const QVariant &v : reloaded.recipes()) {
@@ -848,7 +848,7 @@ private slots:
 
         QVERIFY(reloaded.deleteRecipe(customId));
         QCOMPARE(reloaded.userRecipeCount(), 0);
-        QCOMPARE(reloaded.recipes().size(), 3);
+        QCOMPARE(reloaded.recipes().size(), 6);
     }
 
     void previewCacheRenderAndInvalidation() {
@@ -1459,6 +1459,233 @@ private slots:
         QCOMPARE(DubCli::run({"dub", "batch", v1, v2, "--recipe", "Crisp 1080p Polish", "--out-dir", batchDir, "--json"}), 0);
         QVERIFY(QFileInfo::exists(batchDir + "/a_edited.mp4"));
         QVERIFY(QFileInfo::exists(batchDir + "/b_edited.mp4"));
+    }
+
+    void creativeVisualMotionAudioAndTextEffectsEndToEnd() {
+        // Verify filter graph generation across new looks, visual FX, overlays, motion, audio FX & text styles
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.tempOutputPath = "/tmp/.fx.mp4";
+        opts.videoWidth = 640;
+        opts.videoHeight = 360;
+        opts.videoDuration = 2.0;
+        opts.videoHasAudio = true;
+        opts.colorPreset = "teal_orange";
+        opts.colorGamma = 0.15;
+        opts.sharpenAmount = 0.5;
+        opts.videoEffect = "vhs";
+        opts.filmGrain = 0.4;
+        opts.chromaShift = 0.3;
+        opts.bloomAmount = 0.35;
+        opts.cinemaBars = true;
+        opts.frameStyle = "thin";
+        opts.zoomLevel = 1.25;
+        opts.cameraMotion = "zoom_in";
+        opts.audioEffect = "slowed_reverb";
+        opts.audioPitch = -2;
+        opts.audioBass = 4.0;
+        opts.audioTreble = 2.0;
+        opts.overlayText = "Midnight Drive";
+        opts.overlayStyle = "neon";
+        opts.overlaySize = "large";
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        const QString joined = args.join(' ');
+        QVERIFY(joined.contains("chromashift="));
+        QVERIFY(joined.contains("rgbashift="));
+        QVERIFY(joined.contains("blend=all_mode=screen"));
+        QVERIFY(joined.contains("noise=alls="));
+        QVERIFY(joined.contains("drawbox="));
+        QVERIFY(joined.contains("eval=frame"));
+        QVERIFY(joined.contains("rubberband=pitch="));
+        QVERIFY(joined.contains("bass=g=4.0"));
+        QVERIFY(joined.contains("treble=g=2.0"));
+        QVERIFY(joined.contains("aecho="));
+        QVERIFY(joined.contains("fontcolor=#FFD60A"));
+
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("fx_src.mp4");
+        QProcess p;
+        p.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=1.5",
+                         "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+        // Scenario 1: VHS Retro Aesthetic built-in recipe + handheld shake + neon text + pitch shift
+        Backend b1(nullptr, dir.path());
+        EditRecipes recipes(dir.filePath("fx_recipes.json"));
+        QVERIFY(b1.setVideoPath(vid));
+        QVERIFY(recipes.applyByName("VHS Retro Aesthetic", &b1));
+        QCOMPARE(b1.videoEffect(), QString("vhs"));
+        QCOMPARE(b1.audioEffect(), QString("lofi"));
+        b1.setCameraMotion("shake");
+        b1.setCinemaBars(true);
+        b1.setAudioPitch(-2);
+        b1.setOverlayText("RETRO 1998");
+        b1.setOverlayStyle("neon");
+        b1.setOverlaySize("large");
+        QString err;
+        const QString out1 = dir.filePath("fx_vhs.mp4");
+        QVERIFY2(b1.exportToSync(out1, &err), qPrintable(err));
+        const MediaProbe pr1 = Backend::probeFile(ffprobe, out1);
+        QVERIFY(pr1.ok && pr1.hasVideo && pr1.hasAudio);
+
+        // Scenario 2: Slowed + Reverb Vibe + Mirror Split + Polaroid Frame + Zoom In
+        Backend b2(nullptr, dir.path());
+        QVERIFY(b2.setVideoPath(vid));
+        QVERIFY(recipes.applyByName("Slowed + Reverb Vibe", &b2));
+        QCOMPARE(b2.audioEffect(), QString("slowed_reverb"));
+        b2.setVideoEffect("mirror");
+        b2.setFrameStyle("polaroid");
+        b2.setCameraMotion("zoom_in");
+        b2.setAudioBass(5.0);
+        const QString out2 = dir.filePath("fx_mirror.mp4");
+        QVERIFY2(b2.exportToSync(out2, &err), qPrintable(err));
+        const MediaProbe pr2 = Backend::probeFile(ffprobe, out2);
+        QVERIFY(pr2.ok && pr2.hasVideo && pr2.hasAudio);
+
+        // Scenario 3: Pixel Art + Cyberpunk + Beat Pulse + Synth Flanger via CLI
+        const QString out3 = dir.filePath("fx_cli.mp4");
+        QCOMPARE(DubCli::run({
+            "dub", "edit", vid,
+            "--color", "cyberpunk",
+            "--fx", "pixel",
+            "--motion", "pulse",
+            "--audio-fx", "robot",
+            "--text", "CYBER", "--text-style", "bold", "--text-size", "small",
+            "-o", out3, "--json"
+        }), 0);
+        const MediaProbe pr3 = Backend::probeFile(ffprobe, out3);
+        QVERIFY(pr3.ok && pr3.hasVideo && pr3.hasAudio);
+    }
+
+    void perPixelAndPerSecondEffectLayersEndToEnd() {
+        // 1. Clamping (including exact 1x1 pixel and out-of-bounds)
+        EffectLayer tiny;
+        tiny.effect = "negative";
+        tiny.hasRegion = true;
+        tiny.x = 5;
+        tiny.y = 7;
+        tiny.w = 1;
+        tiny.h = 1;
+        const EffectLayer cTiny = Backend::clampEffectLayerToVideo(tiny, 320, 240);
+        QCOMPARE(cTiny.x, 5);
+        QCOMPARE(cTiny.y, 7);
+        QCOMPARE(cTiny.w, 1);
+        QCOMPARE(cTiny.h, 1);
+
+        EffectLayer oob;
+        oob.effect = "pixel";
+        oob.hasRegion = true;
+        oob.x = 300;
+        oob.y = 220;
+        oob.w = 100;
+        oob.h = 100;
+        const EffectLayer cOob = Backend::clampEffectLayerToVideo(oob, 320, 240);
+        QCOMPARE(cOob.x, 300);
+        QCOMPARE(cOob.y, 220);
+        QCOMPARE(cOob.w, 20);
+        QCOMPARE(cOob.h, 20);
+
+        // 2. FFmpeg filter graph assertions (trim-relative timestamps + exact pixel crop/overlay)
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.tempOutputPath = "/tmp/out.mp4";
+        opts.videoWidth = 320;
+        opts.videoHeight = 240;
+        opts.videoDuration = 5.0;
+        opts.videoTrimStart = 1.0;
+        opts.videoTrimEnd = 4.0;
+        opts.videoHasAudio = true;
+
+        EffectLayer l1;
+        l1.id = "a";
+        l1.effect = "pixel";
+        l1.intensity = 0.8;
+        l1.hasRegion = true;
+        l1.x = 40; l1.y = 30; l1.w = 120; l1.h = 80;
+        l1.hasTimeRange = true;
+        l1.start = 1.5; l1.end = 3.0; // relative to trimStart=1.0 -> 0.5..2.0
+        opts.effectLayers.append(l1);
+
+        EffectLayer l2;
+        l2.id = "b";
+        l2.effect = "glitch";
+        l2.intensity = 0.6;
+        l2.hasRegion = false;
+        l2.hasTimeRange = true;
+        l2.start = 2.0; l2.end = 3.5; // relative -> 1.0..2.5
+        opts.effectLayers.append(l2);
+
+        bool complex = false;
+        const QString graph = Backend::buildVideoFilterGraph(opts, "[0:v:0]", "[vout]", &complex);
+        QVERIFY(complex);
+        QVERIFY(graph.contains("format=rgba,crop=w=120:h=80:x=40:y=30,pixelize="));
+        QVERIFY(graph.contains("overlay=x=40:y=30:enable='between(t,0.500,2.000)'"));
+        QVERIFY(graph.contains("overlay=x=0:y=0:enable='between(t,1.000,2.500)'"));
+
+        // Frame export only includes layers active at that exact timestamp
+        const QStringList frameEarly = Backend::buildFrameExportArgs(opts, 0.2, "/tmp/early.png");
+        QVERIFY(!frameEarly.join(' ').contains("pixelize="));
+        const QStringList frameMid = Backend::buildFrameExportArgs(opts, 1.8, "/tmp/mid.png");
+        QVERIFY(frameMid.join(' ').contains("pixelize="));
+        QVERIFY(!frameMid.join(' ').contains("rgbashift="));
+
+        // 3. Real FFmpeg end-to-end render + Undo/Redo + CLI --fx-layer
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("layers_src.mp4");
+        QProcess p;
+        p.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=2.0",
+                         "-f", "lavfi", "-i", "sine=frequency=440:duration=2.0",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        const QString id1 = backend.addEffectLayer("blur", 0.8, true, 12, 16, 90, 60, true, 0.2, 1.4);
+        const QString id2 = backend.addEffectLayer("negative", 1.0, true, 5, 5, 1, 1, false, 0.0, 0.0);
+        const QString id3 = backend.addEffectLayer("cyberpunk", 0.7, false, 0, 0, 0, 0, true, 0.8, 1.8);
+        QVERIFY(!id1.isEmpty() && !id2.isEmpty() && !id3.isEmpty());
+        QCOMPARE(backend.effectLayers().size(), 3);
+        QVERIFY(backend.hasHeavyEffects());
+        QVERIFY(backend.activeEditCount() >= 3);
+
+        // Undo & Redo preserve effect layers
+        backend.undo();
+        QCOMPARE(backend.effectLayers().size(), 2);
+        backend.redo();
+        QCOMPARE(backend.effectLayers().size(), 3);
+
+        // Update existing layer
+        backend.updateEffectLayer(id1, "pixel", 0.9, true, 20, 20, 100, 70, true, 0.3, 1.5);
+        QCOMPARE(backend.effectLayers().at(0).toMap().value("effect").toString(), QString("pixel"));
+
+        QString err;
+        const QString out1 = dir.filePath("layers_out.mp4");
+        QVERIFY2(backend.exportToSync(out1, &err), qPrintable(err));
+        const MediaProbe pr1 = Backend::probeFile(ffprobe, out1);
+        QVERIFY(pr1.ok && pr1.hasVideo && pr1.hasAudio);
+
+        // CLI repeatable --fx-layer
+        const QString outCli = dir.filePath("layers_cli.mp4");
+        QCOMPARE(DubCli::run({
+            "dub", "edit", vid,
+            "--fx-layer", "type=pixel:x=30:y=20:w=80:h=60:start=0.2:end=1.4:intensity=0.8",
+            "--fx-layer", "type=glitch:start=0.6:end=1.6:intensity=0.7",
+            "-o", outCli, "--json"
+        }), 0);
+        const MediaProbe prCli = Backend::probeFile(ffprobe, outCli);
+        QVERIFY(prCli.ok && prCli.hasVideo && prCli.hasAudio);
     }
 
 private:

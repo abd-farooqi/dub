@@ -16,6 +16,9 @@ Rectangle {
     property var masks: []
     property bool maskMode: false
     property string selectedMaskId: ""
+    property var effectLayers: []
+    property bool fxRegionMode: false
+    property string selectedFxLayerId: ""
     property bool playing: false
     property bool hasVideoFrame: false
     property real currentSeconds: 0
@@ -37,11 +40,23 @@ Rectangle {
     property real colorContrast: 0.0
     property real colorSaturation: 0.0
     property real colorWarmth: 0.0
+    property real colorGamma: 0.0
+    property real sharpenAmount: 0.0
     property bool vignette: false
+    property string videoEffect: "none"
+    property real filmGrain: 0.0
+    property real chromaShift: 0.0
+    property real bloomAmount: 0.0
+    property real blurAmount: 0.0
+    property bool cinemaBars: false
+    property string frameStyle: "none"
+    property real zoomLevel: 1.0
     property bool videoFadeIn: false
     property bool videoFadeOut: false
     property string overlayText: ""
     property string overlayPosition: "bottom"
+    property string overlayStyle: "pill"
+    property string overlaySize: "medium"
     property bool safeZonesVisible: false
 
     property alias videoOutput: liveVideoOutput
@@ -50,21 +65,31 @@ Rectangle {
     signal maskCreated(int x, int y, int w, int h)
     signal maskSelected(string maskId)
     signal maskRemoveRequested(string maskId)
+    signal fxRegionCreated(int x, int y, int w, int h)
+    signal fxLayerSelected(string layerId)
+    signal fxLayerRemoveRequested(string layerId)
     signal reframeOffsetDragged(real offset)
 
-    readonly property bool showingRenderedPreview: root.previewCacheReady && !root.compareOriginal && !root.maskMode
-    readonly property bool liveEditsActive: !root.maskMode && !root.compareOriginal && !root.showingRenderedPreview
+    readonly property bool drawingMode: root.maskMode || root.fxRegionMode
+    readonly property bool showingRenderedPreview: root.previewCacheReady && !root.compareOriginal && !root.drawingMode
+    readonly property bool liveEditsActive: !root.drawingMode && !root.compareOriginal && !root.showingRenderedPreview
+    readonly property real liveBlurLevel: Math.min(1.0, root.blurAmount + (root.sharpenAmount < -0.01 ? Math.abs(root.sharpenAmount) * 0.45 : 0.0))
     readonly property bool hasColorEffect: (root.colorPreset !== "none" && root.colorPreset !== "") ||
                                            Math.abs(root.colorBrightness) > 0.005 ||
                                            Math.abs(root.colorContrast) > 0.005 ||
                                            Math.abs(root.colorSaturation) > 0.005 ||
-                                           Math.abs(root.colorWarmth) > 0.005
+                                           Math.abs(root.colorWarmth) > 0.005 ||
+                                           Math.abs(root.colorGamma) > 0.005 ||
+                                           root.liveBlurLevel > 0.01 ||
+                                           root.videoEffect === "vhs" ||
+                                           root.videoEffect === "glitch" ||
+                                           root.videoEffect === "dreamy"
     readonly property bool canDragReframe: root.liveEditsActive && root.aspectRatio !== "original" && root.reframeMode === "crop"
 
     radius: Math.min(6, theme.radius)
     color: "#0b0b0d"
-    border.width: root.maskMode ? 2 : 1
-    border.color: root.maskMode ? root.accentColor : "#23232c"
+    border.width: root.drawingMode ? 2 : 1
+    border.color: root.fxRegionMode ? "#38bdf8" : (root.maskMode ? root.accentColor : "#23232c")
     clip: true
 
     function isQuarterTurn() {
@@ -188,7 +213,7 @@ Rectangle {
         return alpha
     }
 
-    // Composes color preset parameters with custom fine-tuning sliders to match FFmpeg eq + colorbalance.
+    // Composes all 12 color presets with fine-tuning sliders to match FFmpeg color filters.
     readonly property var colorParams: {
         var base = { brightness: 0.0, contrast: 0.0, saturation: 0.0, colorization: 0.0, tint: "#ffffff" }
         switch (root.colorPreset) {
@@ -207,12 +232,42 @@ Rectangle {
         case "bw":
             base = { brightness: 0.0, contrast: 0.18, saturation: -1.0, colorization: 0.0, tint: "#ffffff" }
             break
+        case "teal_orange":
+            base = { brightness: 0.0, contrast: 0.14, saturation: 0.18, colorization: 0.14, tint: "#e09f5a" }
+            break
+        case "vintage":
+            base = { brightness: 0.03, contrast: -0.08, saturation: -0.26, colorization: 0.18, tint: "#d9b382" }
+            break
+        case "cyberpunk":
+            base = { brightness: 0.02, contrast: 0.24, saturation: 0.40, colorization: 0.22, tint: "#c048ff" }
+            break
+        case "noir":
+            base = { brightness: -0.08, contrast: 0.34, saturation: -1.0, colorization: 0.0, tint: "#ffffff" }
+            break
+        case "sepia":
+            base = { brightness: 0.02, contrast: 0.06, saturation: -0.65, colorization: 0.38, tint: "#c69458" }
+            break
+        case "pastel":
+            base = { brightness: 0.08, contrast: -0.14, saturation: -0.20, colorization: 0.10, tint: "#f5d0fe" }
+            break
+        case "golden":
+            base = { brightness: 0.04, contrast: 0.08, saturation: 0.22, colorization: 0.22, tint: "#f59e0b" }
+            break
         }
-        var b = Math.max(-0.9, Math.min(0.9, base.brightness + root.colorBrightness))
+        var b = Math.max(-0.9, Math.min(0.9, base.brightness + root.colorBrightness + root.colorGamma * 0.45))
         var c = Math.max(-0.9, Math.min(0.9, base.contrast + root.colorContrast))
-        var s = root.colorPreset === "bw"
-            ? -1.0
-            : Math.max(-1.0, Math.min(1.0, base.saturation + root.colorSaturation))
+        var isMono = (root.colorPreset === "bw" || root.colorPreset === "noir")
+        var s = isMono ? -1.0 : Math.max(-1.0, Math.min(1.0, base.saturation + root.colorSaturation))
+        if (root.videoEffect === "vhs") {
+            s = Math.max(-1.0, s - 0.14)
+            c = Math.min(0.9, c + 0.08)
+        } else if (root.videoEffect === "glitch") {
+            c = Math.min(0.9, c + 0.16)
+            s = Math.min(1.0, s + 0.18)
+        } else if (root.videoEffect === "dreamy") {
+            b = Math.min(0.9, b + 0.08)
+            c = Math.max(-0.9, c - 0.06)
+        }
         var col = base.colorization
         var tint = base.tint
         if (Math.abs(root.colorWarmth) > 0.005) {
@@ -222,6 +277,7 @@ Rectangle {
                 tint = root.colorWarmth > 0 ? "#ffb86c" : "#5ca4ff"
             } else {
                 var sameWarm = (root.colorPreset === "warm" && root.colorWarmth > 0) ||
+                               (root.colorPreset === "golden" && root.colorWarmth > 0) ||
                                (root.colorPreset === "moody" && root.colorWarmth < 0)
                 if (sameWarm) {
                     col = Math.min(0.38, col + warmAmt)
@@ -287,8 +343,8 @@ Rectangle {
                     smooth: true
                     cache: false
                     visible: {
-                        // When holding Compare or editing masks while a rendered preview is loaded, force original poster.
-                        if ((root.compareOriginal || root.maskMode) && root.previewCacheReady)
+                        // When holding Compare or editing masks/regions while a rendered preview is loaded, force original poster.
+                        if ((root.compareOriginal || root.drawingMode) && root.previewCacheReady)
                             return true
                         return !root.playing || !root.hasVideoFrame
                     }
@@ -299,7 +355,7 @@ Rectangle {
                     anchors.fill: parent
                     fillMode: VideoOutput.PreserveAspectFit
                     visible: {
-                        if ((root.compareOriginal || root.maskMode) && root.previewCacheReady)
+                        if ((root.compareOriginal || root.drawingMode) && root.previewCacheReady)
                             return false
                         return root.playing || root.hasVideoFrame
                     }
@@ -332,6 +388,9 @@ Rectangle {
                     saturation: root.colorParams.saturation
                     colorization: root.colorParams.colorization
                     colorizationColor: root.colorParams.tint
+                    blurEnabled: root.liveBlurLevel > 0.01
+                    blur: root.liveBlurLevel
+                    blurMax: 36
                     autoPaddingEnabled: false
                 }
 
@@ -359,7 +418,8 @@ Rectangle {
                             Scale {
                                 origin.x: width * 0.5
                                 origin.y: height * 0.5
-                                xScale: root.flipHorizontal ? -1 : 1
+                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel
+                                yScale: root.zoomLevel
                             },
                             Rotation {
                                 origin.x: width * 0.5
@@ -400,7 +460,8 @@ Rectangle {
                             Scale {
                                 origin.x: width * 0.5
                                 origin.y: height * 0.5
-                                xScale: root.flipHorizontal ? -1 : 1
+                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel
+                                yScale: root.zoomLevel
                             },
                             Rotation {
                                 origin.x: width * 0.5
@@ -446,7 +507,111 @@ Rectangle {
                 }
             }
 
-            // Live Quick Text Overlay positioned accurately inside the reframed viewport
+            // Live Creative Overlays (VHS scanlines, Film Grain, Soft Bloom haze)
+            Canvas {
+                id: fxOverlayCanvas
+                anchors.fill: parent
+                visible: root.liveEditsActive && (root.videoEffect === "vhs" || root.videoEffect === "dreamy" ||
+                         root.filmGrain > 0.01 || root.bloomAmount > 0.01)
+                opacity: root.liveFadeOpacity
+                z: 2
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                Connections {
+                    target: root
+                    function onVideoEffectChanged() { if (fxOverlayCanvas.visible) fxOverlayCanvas.requestPaint() }
+                    function onFilmGrainChanged() { if (fxOverlayCanvas.visible) fxOverlayCanvas.requestPaint() }
+                    function onBloomAmountChanged() { if (fxOverlayCanvas.visible) fxOverlayCanvas.requestPaint() }
+                }
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (width < 4 || height < 4) return
+
+                    // Soft dreamy bloom haze
+                    var bloom = Math.max(root.bloomAmount, root.videoEffect === "dreamy" ? 0.45 : 0.0)
+                    if (bloom > 0.01) {
+                        var grad = ctx.createRadialGradient(width * 0.5, height * 0.45, 0, width * 0.5, height * 0.5, Math.max(width, height) * 0.65)
+                        grad.addColorStop(0.0, "rgba(255, 248, 232, " + (bloom * 0.24).toFixed(3) + ")")
+                        grad.addColorStop(1.0, "rgba(255, 240, 220, 0.0)")
+                        ctx.fillStyle = grad
+                        ctx.fillRect(0, 0, width, height)
+                    }
+
+                    // VHS subtle CRT scanlines
+                    if (root.videoEffect === "vhs") {
+                        ctx.fillStyle = "rgba(0, 0, 0, 0.18)"
+                        for (var y = 0; y < height; y += 3)
+                            ctx.fillRect(0, y, width, 1)
+                    }
+
+                    // Organic deterministic film grain texture
+                    var grain = Math.max(root.filmGrain, root.videoEffect === "vhs" ? 0.35 : 0.0)
+                    if (grain > 0.01) {
+                        var count = Math.min(2200, Math.round(grain * 1800))
+                        var seed = 1337
+                        for (var i = 0; i < count; i++) {
+                            seed = (seed * 1664525 + 1013904223) % 4294967296
+                            var gx = (seed / 4294967296.0) * width
+                            seed = (seed * 1664525 + 1013904223) % 4294967296
+                            var gy = (seed / 4294967296.0) * height
+                            ctx.fillStyle = (i % 2 === 0)
+                                ? ("rgba(255,255,255," + (grain * 0.18).toFixed(3) + ")")
+                                : ("rgba(0,0,0," + (grain * 0.22).toFixed(3) + ")")
+                            ctx.fillRect(gx, gy, 1.5, 1.5)
+                        }
+                    }
+                }
+            }
+
+            // Live Cinema 2.35:1 Letterbox Bars
+            Rectangle {
+                visible: root.liveEditsActive && root.cinemaBars
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: Math.round(parent.height * 0.12)
+                color: "#000000"
+                z: 2
+            }
+            Rectangle {
+                visible: root.liveEditsActive && root.cinemaBars
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: Math.round(parent.height * 0.12)
+                color: "#000000"
+                z: 2
+            }
+
+            // Live Decorative Frame Styles (Thin White, Polaroid, Film Strip)
+            Rectangle {
+                visible: root.liveEditsActive && root.frameStyle === "thin"
+                anchors.fill: parent
+                color: "transparent"
+                border.color: "#ebffffff"
+                border.width: Math.max(3, Math.round(Math.min(parent.width, parent.height) / 48))
+                z: 2
+            }
+            Item {
+                visible: root.liveEditsActive && root.frameStyle === "polaroid"
+                anchors.fill: parent
+                z: 2
+                Rectangle { anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; height: Math.max(6, parent.height * 0.04); color: "#f6f5f0" }
+                Rectangle { anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right; height: Math.max(18, parent.height * 0.13); color: "#f6f5f0" }
+                Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; width: Math.max(6, parent.width * 0.04); color: "#f6f5f0" }
+                Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right; width: Math.max(6, parent.width * 0.04); color: "#f6f5f0" }
+            }
+            Item {
+                visible: root.liveEditsActive && root.frameStyle === "film"
+                anchors.fill: parent
+                z: 2
+                Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; width: Math.max(8, parent.width * 0.045); color: "#08080a" }
+                Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right; width: Math.max(8, parent.width * 0.045); color: "#08080a" }
+            }
+
+            // Live Quick Text Overlay (5 typography styles & 3 sizes) positioned inside reframed viewport
             Rectangle {
                 id: textOverlayBox
                 visible: root.liveEditsActive && root.overlayText.trim() !== ""
@@ -460,9 +625,9 @@ Rectangle {
                     return Math.max(10, frameViewport.height - height - frameViewport.height * 0.08)
                 }
                 radius: Math.min(4, theme.radius)
-                color: "#73000000"
-                implicitWidth: Math.min(frameViewport.width - 16, previewTextLbl.implicitWidth + 18)
-                implicitHeight: previewTextLbl.implicitHeight + 10
+                color: root.overlayStyle === "pill" ? "#73000000" : "transparent"
+                implicitWidth: Math.min(frameViewport.width - 16, previewTextLbl.implicitWidth + (root.overlayStyle === "pill" ? 18 : 6))
+                implicitHeight: previewTextLbl.implicitHeight + (root.overlayStyle === "pill" ? 10 : 4)
 
                 Label {
                     id: previewTextLbl
@@ -470,11 +635,16 @@ Rectangle {
                     width: Math.min(implicitWidth, Math.max(20, frameViewport.width - 32))
                     horizontalAlignment: Text.AlignHCenter
                     text: root.overlayText.trim()
-                    font.pixelSize: Math.max(12, Math.min(24, Math.round(frameViewport.height / 18)))
-                    font.weight: Font.Bold
-                    color: "#ffffff"
-                    style: Text.Outline
-                    styleColor: "#d8000000"
+                    font.pixelSize: {
+                        var div = root.overlaySize === "small" ? 23 : (root.overlaySize === "large" ? 13 : 17)
+                        return Math.max(11, Math.min(30, Math.round(frameViewport.height / div)))
+                    }
+                    font.weight: root.overlayStyle === "minimal" ? Font.Medium : Font.Bold
+                    color: root.overlayStyle === "neon" ? root.accentColor
+                         : root.overlayStyle === "cinema" ? "#fde047"
+                         : "#ffffff"
+                    style: root.overlayStyle === "minimal" ? Text.Raised : Text.Outline
+                    styleColor: root.overlayStyle === "minimal" ? "#aa000000" : "#e8000000"
                     wrapMode: Text.WordWrap
                     maximumLineCount: 3
                     elide: Text.ElideRight
@@ -679,21 +849,150 @@ Rectangle {
             }
         }
 
-        // In-progress drag rectangle while drawing a mask
+        // Per-pixel FX region overlay stage (shown in fxRegionMode at exact 1:1 source pixel coordinates)
+        Item {
+            id: fxOverlayStage
+            visible: root.fxRegionMode
+            x: contentArea.rm.x
+            y: contentArea.rm.y
+            width: contentArea.rm.w
+            height: contentArea.rm.h
+            z: 5
+
+            Repeater {
+                model: root.effectLayers
+                delegate: Rectangle {
+                    id: fxRect
+                    visible: modelData.hasRegion
+                    property real sc: contentArea.rm.scale
+                    property bool isSelected: modelData.id === root.selectedFxLayerId
+                    property bool activeAtPlayhead: {
+                        if (!modelData.hasTimeRange)
+                            return true
+                        return root.currentSeconds >= modelData.start - 0.05 && root.currentSeconds <= modelData.end + 0.05
+                    }
+
+                    x: modelData.x * sc
+                    y: modelData.y * sc
+                    width: Math.max(8, modelData.w * sc)
+                    height: Math.max(8, modelData.h * sc)
+                    radius: Math.min(3, theme.radius)
+                    color: isSelected
+                        ? Qt.rgba(56 / 255, 189 / 255, 248 / 255, 0.28)
+                        : Qt.rgba(56 / 255, 189 / 255, 248 / 255, activeAtPlayhead ? 0.16 : 0.05)
+                    border.width: isSelected ? 2 : 1
+                    border.color: isSelected
+                        ? "#38bdf8"
+                        : Qt.rgba(56 / 255, 189 / 255, 248 / 255, activeAtPlayhead ? 0.85 : 0.35)
+                    z: isSelected ? 4 : 3
+
+                    Label {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.margins: 3
+                        text: "#" + (index + 1) + " " + modelData.effect
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: "#0b1117"
+                        padding: 2
+                        background: Rectangle {
+                            radius: 2
+                            color: "#38bdf8"
+                        }
+                        visible: parent.width > 36 && parent.height > 18
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: root.interactive && root.fxRegionMode
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            mouse.accepted = true
+                            root.fxLayerSelected(modelData.id)
+                        }
+                    }
+
+                    Rectangle {
+                        visible: fxRect.isSelected && root.interactive && root.fxRegionMode
+                        width: 18
+                        height: 18
+                        radius: 9
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: -6
+                        color: "#d93025"
+                        border.color: "#0e0e10"
+                        border.width: 1
+                        z: 6
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: "×"
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            color: "#ffffff"
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: function(mouse) {
+                                mouse.accepted = true
+                                root.fxLayerRemoveRequested(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // In-progress drag rectangle while drawing a mask or FX pixel region
         Rectangle {
             id: draftRect
-            visible: drawArea.maskDragging
+            visible: drawArea.boxDragging
             x: Math.min(drawArea.startX, drawArea.curX)
             y: Math.min(drawArea.startY, drawArea.curY)
             width: Math.abs(drawArea.curX - drawArea.startX)
             height: Math.abs(drawArea.curY - drawArea.startY)
-            color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.24)
+            color: root.fxRegionMode
+                ? Qt.rgba(56 / 255, 189 / 255, 248 / 255, 0.24)
+                : Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.24)
             border.width: 2
-            border.color: root.accentColor
+            border.color: root.fxRegionMode ? "#38bdf8" : root.accentColor
             z: 7
+
+            // Live pixel coordinates tooltip while dragging
+            Rectangle {
+                visible: draftRect.visible && contentArea.rm.scale > 0
+                anchors.left: parent.left
+                anchors.bottom: parent.top
+                anchors.bottomMargin: 4
+                radius: 3
+                color: "#e6111116"
+                border.color: root.fxRegionMode ? "#38bdf8" : root.accentColor
+                border.width: 1
+                implicitWidth: pxTipLbl.implicitWidth + 10
+                implicitHeight: 18
+
+                Label {
+                    id: pxTipLbl
+                    anchors.centerIn: parent
+                    font.pixelSize: 10
+                    font.family: "monospace"
+                    color: "#f4f4f6"
+                    text: {
+                        var sc = Math.max(0.0001, contentArea.rm.scale)
+                        var px = Math.max(0, Math.round((draftRect.x - contentArea.rm.x) / sc))
+                        var py = Math.max(0, Math.round((draftRect.y - contentArea.rm.y) / sc))
+                        var pw = Math.max(1, Math.round(draftRect.width / sc))
+                        var ph = Math.max(1, Math.round(draftRect.height / sc))
+                        return px + "," + py + " · " + pw + "×" + ph + " px"
+                    }
+                }
+            }
         }
 
-        // Unified interaction area: mask drawing in maskMode, drag-to-reposition focal offset in Crop & Fill,
+        // Unified interaction area: mask/FX region drawing in drawingMode, drag-to-reposition focal offset in Crop & Fill,
         // or click to play/pause preview.
         MouseArea {
             id: drawArea
@@ -702,14 +1001,14 @@ Rectangle {
             hoverEnabled: true
             preventStealing: true
             cursorShape: {
-                if (root.maskMode) return Qt.CrossCursor
+                if (root.drawingMode) return Qt.CrossCursor
                 if (reframeDragging) return Qt.ClosedHandCursor
                 if (root.canDragReframe) return Qt.OpenHandCursor
                 return Qt.PointingHandCursor
             }
             z: 4
 
-            property bool maskDragging: false
+            property bool boxDragging: false
             property bool reframeDragging: false
             property bool movedEnough: false
             property real startX: 0
@@ -720,13 +1019,13 @@ Rectangle {
 
             onPressed: function(mouse) {
                 movedEnough = false
-                if (root.maskMode) {
+                if (root.drawingMode) {
                     var rm = contentArea.rm
                     startX = Math.max(rm.x, Math.min(rm.x + rm.w, mouse.x))
                     startY = Math.max(rm.y, Math.min(rm.y + rm.h, mouse.y))
                     curX = startX
                     curY = startY
-                    maskDragging = true
+                    boxDragging = true
                     return
                 }
                 startX = mouse.x
@@ -736,7 +1035,7 @@ Rectangle {
             }
 
             onPositionChanged: function(mouse) {
-                if (maskDragging) {
+                if (boxDragging) {
                     var rm = contentArea.rm
                     curX = Math.max(rm.x, Math.min(rm.x + rm.w, mouse.x))
                     curY = Math.max(rm.y, Math.min(rm.y + rm.h, mouse.y))
@@ -763,12 +1062,15 @@ Rectangle {
             }
 
             onReleased: {
-                if (maskDragging) {
-                    maskDragging = false
+                if (boxDragging) {
+                    boxDragging = false
                     var rw = Math.abs(curX - startX)
                     var rh = Math.abs(curY - startY)
-                    if (rw < 6 || rh < 6) {
-                        root.maskSelected("")
+                    if (rw < 4 || rh < 4) {
+                        if (root.fxRegionMode)
+                            root.fxLayerSelected("")
+                        else
+                            root.maskSelected("")
                         return
                     }
                     var rm = contentArea.rm
@@ -776,9 +1078,12 @@ Rectangle {
                         return
                     var px = Math.round((Math.min(startX, curX) - rm.x) / rm.scale)
                     var py = Math.round((Math.min(startY, curY) - rm.y) / rm.scale)
-                    var pw = Math.round(rw / rm.scale)
-                    var ph = Math.round(rh / rm.scale)
-                    root.maskCreated(px, py, pw, ph)
+                    var pw = Math.max(1, Math.round(rw / rm.scale))
+                    var ph = Math.max(1, Math.round(rh / rm.scale))
+                    if (root.fxRegionMode)
+                        root.fxRegionCreated(px, py, pw, ph)
+                    else
+                        root.maskCreated(px, py, pw, ph)
                     return
                 }
                 var wasDrag = reframeDragging && movedEnough
@@ -789,7 +1094,7 @@ Rectangle {
             }
 
             onCanceled: {
-                maskDragging = false
+                boxDragging = false
                 reframeDragging = false
                 movedEnough = false
             }
@@ -798,7 +1103,7 @@ Rectangle {
 
     // Floating status pill: "Original" (Compare) or "Rendered Preview"
     Rectangle {
-        visible: !root.maskMode && (root.compareOriginal || root.showingRenderedPreview)
+        visible: !root.drawingMode && (root.compareOriginal || root.showingRenderedPreview)
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 10
@@ -820,15 +1125,15 @@ Rectangle {
         }
     }
 
-    // Floating badge when mask drawing mode is active
+    // Floating badge when mask or FX pixel region drawing mode is active
     Rectangle {
-        visible: root.maskMode
+        visible: root.drawingMode
         anchors.top: parent.top
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.topMargin: 8
         radius: Math.min(4, theme.radius)
         color: "#dd111116"
-        border.color: root.accentColor
+        border.color: root.fxRegionMode ? "#38bdf8" : root.accentColor
         border.width: 1
         implicitWidth: maskHint.implicitWidth + 16
         implicitHeight: 24
@@ -837,7 +1142,9 @@ Rectangle {
         Label {
             id: maskHint
             anchors.centerIn: parent
-            text: qsTr("Drag over logo or captions to mask · Esc to exit")
+            text: root.fxRegionMode
+                ? qsTr("Drag any pixel area to apply an effect · Esc to exit")
+                : qsTr("Drag over logo or captions to mask · Esc to exit")
             font.pixelSize: 11
             color: "#f4f4f6"
         }
@@ -845,7 +1152,7 @@ Rectangle {
 
     // Subtle playback / drag hint in bottom-left corner
     Rectangle {
-        visible: !root.maskMode && (root.playing || drawArea.containsMouse)
+        visible: !root.drawingMode && (root.playing || drawArea.containsMouse)
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.margins: 10

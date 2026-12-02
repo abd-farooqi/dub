@@ -36,6 +36,20 @@ struct MaskBox {
     double end = 0.0;
 };
 
+struct EffectLayer {
+    QString id;
+    QString effect = "blur"; // "blur", "pixel", "glitch", "vhs", "bw", "warm", "cyberpunk", "sepia", "negative", "sketch", "vivid", "brighten", "darken", "grain", "chroma", "bloom"
+    double intensity = 0.7;  // 0.1..1.0
+    bool hasRegion = false;  // false = full frame, true = exact pixel box (x, y, w, h)
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool hasTimeRange = false; // false = full clip, true = [start, end] seconds
+    double start = 0.0;
+    double end = 0.0;
+};
+
 struct TimeRange {
     double start = 0.0;
     double end = 0.0;
@@ -51,6 +65,7 @@ struct ClipItem {
 
 struct EditSnapshot {
     QList<MaskBox> masks;
+    QList<EffectLayer> effectLayers;
     double videoTrimStart = 0.0;
     double videoTrimEnd = 0.0;
 
@@ -76,8 +91,21 @@ struct EditSnapshot {
     double colorContrast = 0.0;
     double colorSaturation = 0.0;
     double colorWarmth = 0.0;
+    double colorGamma = 0.0;
+    double sharpenAmount = 0.0;
     QString lutPath;
     bool vignette = false;
+
+    // Creative visual FX, overlays & camera motion
+    QString videoEffect = "none";
+    double filmGrain = 0.0;
+    double chromaShift = 0.0;
+    double bloomAmount = 0.0;
+    double blurAmount = 0.0;
+    bool cinemaBars = false;
+    QString frameStyle = "none";
+    double zoomLevel = 1.0;
+    QString cameraMotion = "none";
 
     QString playbackMode = "normal";
     double freezeStartSec = 0.0;
@@ -87,6 +115,8 @@ struct EditSnapshot {
 
     QString overlayText;
     QString overlayPosition = "bottom";
+    QString overlayStyle = "pill";
+    QString overlaySize = "medium";
     QString subtitlePath;
 
     double originalVolume = 0.0;
@@ -97,6 +127,10 @@ struct EditSnapshot {
     bool isolateVocals = false;
     bool cleanSpeech = false;
     bool autoDuck = false;
+    QString audioEffect = "none";
+    int audioPitch = 0;
+    double audioBass = 0.0;
+    double audioTreble = 0.0;
     bool removeSilence = false;
 
     bool useHardwareEncode = false;
@@ -129,10 +163,15 @@ struct ExportOptions {
     bool normalizeLoudness = false;
     bool cleanSpeech = false;
     bool autoDuck = false;
+    QString audioEffect = "none"; // "none", "reverb", "hall", "slowed_reverb", "lofi", "telephone", "bass_boost", "wide", "underwater", "robot"
+    int audioPitch = 0;           // -6..+6 semitones
+    double audioBass = 0.0;       // -10..+10 dB
+    double audioTreble = 0.0;     // -10..+10 dB
     bool removeSilence = false;
     QList<TimeRange> keptSegments;
     bool enhanceVideo = false;
     QList<MaskBox> masks;
+    QList<EffectLayer> effectLayers;
 
     // 1. Speed & smooth slow-mo + 1-segment speed ramp
     double playbackSpeed = 1.0;
@@ -156,13 +195,26 @@ struct ExportOptions {
     bool videoFadeOut = false;
 
     // 5. Color / mood preset + custom sliders + 3D LUT + vignette
-    QString colorPreset = "none";     // "none", "warm", "moody", "vivid", "crisp", "bw"
+    QString colorPreset = "none";     // "none", "warm", "moody", "vivid", "crisp", "bw", "teal_orange", "vintage", "cyberpunk", "noir", "sepia", "pastel", "golden"
     double colorBrightness = 0.0;     // -0.5..0.5
     double colorContrast = 0.0;       // -0.5..0.5
     double colorSaturation = 0.0;     // -1.0..1.0
     double colorWarmth = 0.0;         // -1.0..1.0
+    double colorGamma = 0.0;          // -0.5..0.5
+    double sharpenAmount = 0.0;       // -1.0..1.0
     QString lutPath;
     bool vignette = false;
+
+    // 5b. Creative Visual FX, Overlays & Camera Motion
+    QString videoEffect = "none";     // "none", "vhs", "glitch", "dreamy", "pixel", "sketch", "trails", "mirror", "negative"
+    double filmGrain = 0.0;           // 0..1
+    double chromaShift = 0.0;         // 0..1
+    double bloomAmount = 0.0;         // 0..1
+    double blurAmount = 0.0;          // 0..1
+    bool cinemaBars = false;
+    QString frameStyle = "none";      // "none", "thin", "polaroid", "film"
+    double zoomLevel = 1.0;           // 1.0..2.0
+    QString cameraMotion = "none";    // "none", "zoom_in", "zoom_out", "pan_left", "pan_right", "shake", "pulse"
 
     // 6. Reverse / boomerang
     QString playbackMode = "normal";  // "normal", "reverse", "boomerang"
@@ -177,6 +229,8 @@ struct ExportOptions {
     // 9. Quick text overlay & subtitle burn-in
     QString overlayText;
     QString overlayPosition = "bottom"; // "top", "center", "bottom"
+    QString overlayStyle = "pill";      // "pill", "bold", "neon", "minimal", "cinema"
+    QString overlaySize = "medium";     // "small", "medium", "large"
     QString subtitlePath;
 
     // 10. Hardware-accelerated encode & export format / 2-pass target MB
@@ -233,6 +287,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool normalizeLoudness READ normalizeLoudness WRITE setNormalizeLoudness NOTIFY stateChanged)
     Q_PROPERTY(bool cleanSpeech READ cleanSpeech WRITE setCleanSpeech NOTIFY stateChanged)
     Q_PROPERTY(bool autoDuck READ autoDuck WRITE setAutoDuck NOTIFY stateChanged)
+    Q_PROPERTY(QString audioEffect READ audioEffect WRITE setAudioEffect NOTIFY stateChanged)
+    Q_PROPERTY(int audioPitch READ audioPitch WRITE setAudioPitch NOTIFY stateChanged)
+    Q_PROPERTY(double audioBass READ audioBass WRITE setAudioBass NOTIFY stateChanged)
+    Q_PROPERTY(double audioTreble READ audioTreble WRITE setAudioTreble NOTIFY stateChanged)
 
     // Silence / dead-air removal
     Q_PROPERTY(bool removeSilence READ removeSilence WRITE setRemoveSilence NOTIFY stateChanged)
@@ -252,6 +310,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(bool enhanceVideo READ enhanceVideo WRITE setEnhanceVideo NOTIFY stateChanged)
     Q_PROPERTY(QVariantList masks READ masks NOTIFY masksChanged)
+    Q_PROPERTY(QVariantList effectLayers READ effectLayers NOTIFY effectLayersChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool canUndoMask READ canUndoMask NOTIFY historyChanged)
@@ -281,9 +340,22 @@ class Backend : public QObject {
     Q_PROPERTY(double colorContrast READ colorContrast WRITE setColorContrast NOTIFY stateChanged)
     Q_PROPERTY(double colorSaturation READ colorSaturation WRITE setColorSaturation NOTIFY stateChanged)
     Q_PROPERTY(double colorWarmth READ colorWarmth WRITE setColorWarmth NOTIFY stateChanged)
+    Q_PROPERTY(double colorGamma READ colorGamma WRITE setColorGamma NOTIFY stateChanged)
+    Q_PROPERTY(double sharpenAmount READ sharpenAmount WRITE setSharpenAmount NOTIFY stateChanged)
     Q_PROPERTY(QString lutPath READ lutPath WRITE setLutPath NOTIFY stateChanged)
     Q_PROPERTY(QString lutName READ lutName NOTIFY stateChanged)
     Q_PROPERTY(bool vignette READ vignette WRITE setVignette NOTIFY stateChanged)
+
+    // Creative Visual FX, Overlays & Camera Motion
+    Q_PROPERTY(QString videoEffect READ videoEffect WRITE setVideoEffect NOTIFY stateChanged)
+    Q_PROPERTY(double filmGrain READ filmGrain WRITE setFilmGrain NOTIFY stateChanged)
+    Q_PROPERTY(double chromaShift READ chromaShift WRITE setChromaShift NOTIFY stateChanged)
+    Q_PROPERTY(double bloomAmount READ bloomAmount WRITE setBloomAmount NOTIFY stateChanged)
+    Q_PROPERTY(double blurAmount READ blurAmount WRITE setBlurAmount NOTIFY stateChanged)
+    Q_PROPERTY(bool cinemaBars READ cinemaBars WRITE setCinemaBars NOTIFY stateChanged)
+    Q_PROPERTY(QString frameStyle READ frameStyle WRITE setFrameStyle NOTIFY stateChanged)
+    Q_PROPERTY(double zoomLevel READ zoomLevel WRITE setZoomLevel NOTIFY stateChanged)
+    Q_PROPERTY(QString cameraMotion READ cameraMotion WRITE setCameraMotion NOTIFY stateChanged)
 
     Q_PROPERTY(QString playbackMode READ playbackMode WRITE setPlaybackMode NOTIFY stateChanged)
 
@@ -295,6 +367,8 @@ class Backend : public QObject {
 
     Q_PROPERTY(QString overlayText READ overlayText WRITE setOverlayText NOTIFY stateChanged)
     Q_PROPERTY(QString overlayPosition READ overlayPosition WRITE setOverlayPosition NOTIFY stateChanged)
+    Q_PROPERTY(QString overlayStyle READ overlayStyle WRITE setOverlayStyle NOTIFY stateChanged)
+    Q_PROPERTY(QString overlaySize READ overlaySize WRITE setOverlaySize NOTIFY stateChanged)
     Q_PROPERTY(QString subtitlePath READ subtitlePath WRITE setSubtitlePath NOTIFY stateChanged)
     Q_PROPERTY(QString subtitleName READ subtitleName NOTIFY stateChanged)
 
@@ -392,6 +466,15 @@ public:
     void setCleanSpeech(bool enabled);
     bool autoDuck() const { return m_autoDuck; }
     void setAutoDuck(bool enabled);
+    QString audioEffect() const { return m_audioEffect; }
+    void setAudioEffect(const QString &effect);
+    int audioPitch() const { return m_audioPitch; }
+    void setAudioPitch(int semitones);
+    double audioBass() const { return m_audioBass; }
+    void setAudioBass(double db);
+    double audioTreble() const { return m_audioTreble; }
+    void setAudioTreble(double db);
+    Q_INVOKABLE void resetAudioEffects();
 
     // Silence removal
     bool removeSilence() const { return m_removeSilence; }
@@ -419,6 +502,7 @@ public:
     bool enhanceVideo() const { return m_enhanceVideo; }
     void setEnhanceVideo(bool enabled);
     QVariantList masks() const;
+    QVariantList effectLayers() const;
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     bool canUndoMask() const { return canUndo(); }
@@ -468,6 +552,10 @@ public:
     void setColorSaturation(double value);
     double colorWarmth() const { return m_colorWarmth; }
     void setColorWarmth(double value);
+    double colorGamma() const { return m_colorGamma; }
+    void setColorGamma(double value);
+    double sharpenAmount() const { return m_sharpenAmount; }
+    void setSharpenAmount(double value);
     QString lutPath() const { return m_lutPath; }
     void setLutPath(const QString &pathOrUrl);
     QString lutName() const;
@@ -476,6 +564,27 @@ public:
     Q_INVOKABLE void resetColorAdjustments();
     bool vignette() const { return m_vignette; }
     void setVignette(bool enabled);
+
+    // Creative Visual FX, Overlays & Camera Motion
+    QString videoEffect() const { return m_videoEffect; }
+    void setVideoEffect(const QString &effect);
+    double filmGrain() const { return m_filmGrain; }
+    void setFilmGrain(double value);
+    double chromaShift() const { return m_chromaShift; }
+    void setChromaShift(double value);
+    double bloomAmount() const { return m_bloomAmount; }
+    void setBloomAmount(double value);
+    double blurAmount() const { return m_blurAmount; }
+    void setBlurAmount(double value);
+    bool cinemaBars() const { return m_cinemaBars; }
+    void setCinemaBars(bool enabled);
+    QString frameStyle() const { return m_frameStyle; }
+    void setFrameStyle(const QString &style);
+    double zoomLevel() const { return m_zoomLevel; }
+    void setZoomLevel(double value);
+    QString cameraMotion() const { return m_cameraMotion; }
+    void setCameraMotion(const QString &motion);
+    Q_INVOKABLE void resetVisualEffects();
 
     QString playbackMode() const { return m_playbackMode; }
     void setPlaybackMode(const QString &mode);
@@ -493,6 +602,10 @@ public:
     void setOverlayText(const QString &text);
     QString overlayPosition() const { return m_overlayPosition; }
     void setOverlayPosition(const QString &position);
+    QString overlayStyle() const { return m_overlayStyle; }
+    void setOverlayStyle(const QString &style);
+    QString overlaySize() const { return m_overlaySize; }
+    void setOverlaySize(const QString &size);
     QString subtitlePath() const { return m_subtitlePath; }
     void setSubtitlePath(const QString &pathOrUrl);
     QString subtitleName() const;
@@ -556,6 +669,15 @@ public:
     Q_INVOKABLE void removeMask(const QString &id);
     Q_INVOKABLE void clearMasks();
 
+    Q_INVOKABLE QString addEffectLayer(const QString &effect, double intensity = 0.7,
+                                       bool hasRegion = false, int x = 0, int y = 0, int w = 0, int h = 0,
+                                       bool hasTimeRange = false, double start = 0.0, double end = 0.0);
+    Q_INVOKABLE void updateEffectLayer(const QString &id, const QString &effect, double intensity,
+                                       bool hasRegion, int x, int y, int w, int h,
+                                       bool hasTimeRange, double start, double end);
+    Q_INVOKABLE void removeEffectLayer(const QString &id);
+    Q_INVOKABLE void clearEffectLayers();
+
     // Global undo/redo (undoMask/redoMask retained as aliases for backwards compatibility).
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
@@ -585,6 +707,8 @@ public:
     static QString findLatestVideo(const QString &directory);
     static MediaProbe probeFile(const QString &ffprobeBin, const QString &path);
     static MaskBox clampMaskToVideo(const MaskBox &box, int videoWidth, int videoHeight);
+    static EffectLayer clampEffectLayerToVideo(const EffectLayer &layer, int videoWidth, int videoHeight);
+    static bool isValidLayerEffect(const QString &effect);
 
     static bool parseFfmpegProgressLine(const QString &line, qint64 *outTimeUsOut, bool *endedOut = nullptr);
     static double computeProgress(qint64 outTimeUs, double expectedDurationSec);
@@ -629,6 +753,7 @@ signals:
     void effectiveDurationChanged();
     void waveformChanged();
     void masksChanged();
+    void effectLayersChanged();
     void historyChanged();
     void clipsChanged();
     void silenceChanged();
@@ -738,6 +863,11 @@ private:
     bool m_normalizeLoudness = false;
     bool m_cleanSpeech = false;
     bool m_autoDuck = false;
+    QString m_audioEffect = "none";
+    int m_audioPitch = 0;
+    double m_audioBass = 0.0;
+    double m_audioTreble = 0.0;
+
     bool m_isolateVocals = false;
     bool m_enhanceVideo = false;
 
@@ -780,8 +910,20 @@ private:
     double m_colorContrast = 0.0;
     double m_colorSaturation = 0.0;
     double m_colorWarmth = 0.0;
+    double m_colorGamma = 0.0;
+    double m_sharpenAmount = 0.0;
     QString m_lutPath;
     bool m_vignette = false;
+
+    QString m_videoEffect = "none";
+    double m_filmGrain = 0.0;
+    double m_chromaShift = 0.0;
+    double m_bloomAmount = 0.0;
+    double m_blurAmount = 0.0;
+    bool m_cinemaBars = false;
+    QString m_frameStyle = "none";
+    double m_zoomLevel = 1.0;
+    QString m_cameraMotion = "none";
 
     QString m_playbackMode = "normal";
 
@@ -792,6 +934,8 @@ private:
 
     QString m_overlayText;
     QString m_overlayPosition = "bottom";
+    QString m_overlayStyle = "pill";
+    QString m_overlaySize = "medium";
     QString m_subtitlePath;
 
     bool m_useHardwareEncode = false;
@@ -799,6 +943,7 @@ private:
     int m_targetSizeMb = 0;
 
     QList<MaskBox> m_masks;
+    QList<EffectLayer> m_effectLayers;
     QList<EditSnapshot> m_undoStack;
     QList<EditSnapshot> m_redoStack;
     int m_editGroupDepth = 0;

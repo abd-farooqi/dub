@@ -6,16 +6,13 @@ Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video e
 
 ## Features
 
-- **Real-Time Live Visual Preview (0ms Feedback) & Custom Color Sliders:** Renders color presets (`Warm`, `Moody`, `Vivid`, `Crisp`, `B&W`) composed with live `Brightness`, `Contrast`, `Saturation`, and `Warmth` sliders, radial `Vignette`, optional `.cube` **3D LUT** (`lut3d`), `Flip H` & `Rotate 90°/180°/270°`, `9:16` / `4:5` / `1:1` / `16:9` **Crop & Fill** (with live drag-to-pan focal point) & **Blur Background**, live video fade in/out, bold outlined **Quick Text Overlay**, and live **1-Segment Speed Ramp** playback rate switching.
-- **Scrubbable Video Playhead, Frame Stepping & Safe-Zone Guides (`G`):** Scrub directly along the video timeline below the preview canvas, step frame-by-frame (`,` / `.` or `←` / `→`, `Shift` for ±1s), hold **Compare** (`\`) to toggle Before/After, and toggle **Safe-Zone Guides** (`G`) showing Reels / TikTok / YouTube Shorts UI dead zones.
-- **Real Export Progress Bar + Cancel (`-progress pipe:1`):** Streams live FFmpeg completion percentage and ETA into a thin accent progress bar on the bottom status bar with a working **Cancel** button that cleanly terminates FFmpeg and removes temporary files.
-- **Smart Audio Polishing (Auto-Ducking & Clean Speech):** Enable **Auto-Duck Music** (`sidechaincompress`) so replacement music dips smoothly whenever speech is active and rises during pauses, and toggle **Clean Speech** (`highpass=f=80,afftdn,speechnorm`) to strip room hiss/hum and level speaking volume in both video-only and audio-swap modes.
-- **One-Click Silence / Dead-Air Removal (Auto Jump-Cut):** Scans audio via FFmpeg `silencedetect`, reports pause count and saved seconds, and slices & concats kept speech with click-free edge fades and exact A/V sync (auto-invalidated when the clip or trim changes).
-- **Multi-Format Quick Exports & Save Frame PNG (`C`):** Switch right beside **Save As…** between `MP4` (lossless `-c:v copy` when no video edits are active), **Target Size** (`10 MB` Discord / `16 MB` WhatsApp / `25 MB` Web via exact 2-pass `libx264`), palette-optimized `GIF` (`15fps`, `≤480px`), and **Audio Only** (`.m4a`/`.mp3`), or press `C` to capture the current frame with active edits as `<name>_frame.png`.
-- **Simple Multi-Clip Joiner:** Drop multiple videos or click **+ Clip** to queue clips in sequence, reorder or remove them, and stitch seamlessly with **Cut** (`concat`) or **Crossfade** (`xfade`/`acrossfade`) while keeping single-clip editing 100% instant.
-- **Global Undo / Redo (`Ctrl+Z` / `Ctrl+Shift+Z`):** Unified 50-step edit-state history covering masks, trim, speed/ramp, reframe, flip/rotate, color presets & sliders, LUT, vignette, fades, playback mode, freeze, stabilization, text/subtitles, audio mix/cleanSpeech/autoDuck, silence removal, and 1-click recipe applies.
-- **1-Click Saved Edit Recipes & Local AI Auto-Captions:** Ships with 3 built-in starter recipes (**Clean Reel (9:16)**, **Moody Slow-Mo**, **Crisp 1080p Polish**) and persists custom recipes atomically to `~/.config/dub/recipes.json`. Auto-detects local `whisper-cli`, `whisper`, or `faster-whisper` for 1-click **Auto-Captions** directly into burned subtitles, plus local `demucs` / `audio-separator` for AI vocal isolation.
-- **Quick 720p Render Preview Cache (`Shift+P`), Audio Library (`B` / `S`) & Paste URL (`U`):** Fast async 720p preview cache for heavy FFmpeg-only effects (`delogo`, `lut3d`, optical flow, `vidstab`, `reverse`/`boomerang`, jump-cut, multi-clip, subtitles), bookmarked audio timestamps (`~/.config/dub/library.json`), pinned folder browser, and `yt-dlp` URL downloads.
+- **12 Cinematic Color Looks, Fine Sliders & `.cube` 3D LUTs:** Real-time 60fps preview of 12 color presets (`Warm`, `Moody`, `Vivid`, `Crisp`, `B&W`, `Teal & Orange`, `Vintage`, `Cyberpunk`, `Noir`, `Sepia`, `Pastel`, `Golden Hour`), fine-tuning sliders (`Brightness`, `Contrast`, `Saturation`, `Warmth`, `Exposure`, `Sharpness / Soft Focus`), radial `Vignette`, and `.cube` **3D LUT** (`lut3d`).
+- **Creative Visual FX, Overlays & Frames:** One-click stylization (`VHS Retro`, `RGB Glitch`, `Dreamy Glow`, `Pixel Art`, `Sketch`, `Light Trails`, `Mirror Split`, `Invert`), stackable polish sliders (`Film Grain`, `RGB Shift`, `Soft Bloom`, `Focus Blur`), **Cinema 2.35:1 letterbox bars**, and border frames (`Thin White`, `Polaroid`, `Film Strip`).
+- **Targeted Per-Pixel & Per-Second Effect Layers (`F`):** Press `F` (or click **FX Area**) to drag over any pixel box on the video—or enter exact `X, Y, W, H` pixels down to `1×1`—and set an exact `Start–End` second range (with 1-click **In** / **Out** playhead buttons and cyan span markers right on the timeline). Stack as many independent layers (`Blur`, `Pixelate`, `Glitch`, `VHS`, `B&W`, `Warm`, `Cyberpunk`, `Sepia`, `Invert`, `Sketch`, `Vivid`, `Brighten`, `Darken`, `Grain`, `RGB Shift`, `Bloom`) as you want!
+- **Zoom, Dynamic Camera Motion, Speed & Reframe:** Static **Punch Zoom** (`1.0×–2.0×`), 6 camera motions (`Zoom In`, `Zoom Out`, `Pan Left`, `Pan Right`, `Handheld Shake`, `Beat Pulse`), `0.25×–2.0×` speed with smooth slow-mo (`60fps Blend` / `Optical Flow`) + 1-segment **Speed Ramp**, `9:16` / `4:5` / `1:1` / `16:9` **Crop & Fill** (drag-to-pan focal point) & **Blur Background**, `Flip H`, `Rotate`, `Reverse` / `Boomerang`, freeze frames, and 2-pass `vidstab` stabilization.
+- **Audio & Voice FX, EQ, Auto-Duck & Clean Speech:** 9 audio FX (`Studio Reverb`, `Concert Hall`, `Slowed + Reverb`, `Lo-Fi Radio`, `Telephone`, `Bass Boost`, `Stereo Wide`, `Underwater`, `Synth Flanger`), **Pitch Shift** (`-6..+6` semitones), **Bass & Treble EQ**, **Auto-Duck Music** (`sidechaincompress`), **Clean Speech** (`highpass=f=80,afftdn,speechnorm`), and 1-click **Silence / Dead-Air Removal** (Auto Jump-Cut).
+- **Styled Text Overlays, AI Auto-Captions & 6 Built-In Recipes:** 5 typography styles (`Dark Pill`, `Bold Outline`, `Accent Neon`, `Minimal`, `Cinema Yellow`) × 3 sizes, local `whisper` **Auto-Captions**, 6 built-in starter recipes (**Clean Reel (9:16)**, **Moody Slow-Mo**, **Crisp 1080p Polish**, **Cinematic 2.35:1**, **VHS Retro Aesthetic**, **Slowed + Reverb Vibe**), plus custom recipes saved to `~/.config/dub/recipes.json`.
+- **Multi-Format Exports, Real Progress + Cancel, Multi-Clip & Global Undo/Redo:** Live `-progress pipe:1` progress bar + ETA + Cancel, `MP4` (lossless `-c:v copy` when no video edits are active), **Target Size** (`10 MB` / `16 MB` / `25 MB` 2-pass `libx264`), palette-optimized `GIF`, **Audio Only** (`.m4a`/`.mp3`), **Save Frame PNG** (`C`), **Safe-Zone Guides** (`G`), **Multi-Clip Joiner** (`Cut` / `Crossfade`), and 50-step global Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
 
 ## Keyboard Shortcuts
 
@@ -33,7 +30,8 @@ Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video e
 | `\` | Compare before / after (toggle original) |
 | `[` / `]` | Nudge audio start by −1s / +1s (`Shift` for ±5s) |
 | `M` | Toggle logo / caption mask drawing mode |
-| `E` | Toggle video edits & recipes drawer |
+| `F` | Draw pixel region & second range for targeted FX |
+| `E` | Toggle tabbed Effects & Recipes drawer |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Global undo / redo across all edits |
 | `B` | Bookmark current audio & start timestamp |
 | `S` | Toggle saved audio library drawer |
@@ -57,14 +55,20 @@ dub edit <video|latest> \
   [--ramp-start 0:04 --ramp-end 0:07 --ramp-speed 0.5] \
   [--aspect 9:16 --reframe crop|blur --reframe-offset 0.0] \
   [--flip] [--rotate 90] \
-  [--color warm|moody|vivid|crisp|bw] \
-  [--brightness 0.05 --contrast 0.1 --saturation 0.15 --warmth 0.2] \
+  [--color warm|moody|vivid|crisp|bw|teal_orange|vintage|cyberpunk|noir|sepia|pastel|golden] \
+  [--brightness 0.05 --contrast 0.1 --saturation 0.15 --warmth 0.2 --gamma 0.05 --sharpen 0.2] \
   [--lut look.cube] [--vignette] \
+  [--fx vhs|glitch|dreamy|pixel|sketch|trails|mirror|negative] \
+  [--fx-layer "type=pixel:x=40:y=30:w=120:h=80:start=1.0:end=3.5:intensity=0.8"] \
+  [--grain 0.3 --chroma 0.2 --bloom 0.3 --blur 0.2 --cinema-bars --frame-style thin|polaroid|film] \
+  [--zoom 1.2 --motion zoom_in|zoom_out|pan_left|pan_right|shake|pulse] \
+  [--audio-fx reverb|hall|slowed_reverb|lofi|telephone|bass_boost|wide|underwater|robot] \
+  [--pitch -2 --bass 4 --treble 2] \
   [--video-fade-in] [--video-fade-out] \
   [--reverse | --boomerang] \
   [--freeze-start 0.5 --freeze-end 1.0] \
   [--stabilize] [--enhance] \
-  [--text "Hook caption" --text-pos bottom] \
+  [--text "Hook caption" --text-pos bottom --text-style pill|bold|neon|minimal|cinema --text-size medium] \
   [--subtitles captions.srt] \
   [--fade-in] [--fade-out] [--normalize] [--hw-encode] \
   [--format mp4|target10|target16|target25|gif|audio] [--target-mb 10] [--gif] [--audio-only] \

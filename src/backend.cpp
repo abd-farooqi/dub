@@ -101,6 +101,107 @@ int makeEven(int v, int minimum = 2) {
     return std::max(minimum, e);
 }
 
+QString buildEffectLayerFilter(const QString &effect, double rawIntensity, int boxW, int boxH) {
+    const double t = std::clamp(rawIntensity, 0.1, 1.0);
+    const int minDim = (boxW > 0 && boxH > 0) ? std::min(boxW, boxH) : 1080;
+
+    if (effect == "blur") {
+        if (minDim < 2)
+            return QString("eq=brightness=0.0");
+        const double maxSigma = std::max(0.6, minDim * 0.45);
+        const double sigma = std::clamp(1.2 + t * 18.0, 0.6, maxSigma);
+        return QString("gblur=sigma=%1").arg(sigma, 0, 'f', 2);
+    }
+    if (effect == "pixel") {
+        if (minDim < 2)
+            return QString("eq=brightness=0.0");
+        const int block = std::clamp(static_cast<int>(std::lround(4 + t * 24)), 2, std::max(2, minDim));
+        return QString("pixelize=w=%1:h=%1").arg(block);
+    }
+    if (effect == "glitch") {
+        const int px = std::max(2, static_cast<int>(std::lround(2 + t * 10)));
+        const int strength = std::max(4, static_cast<int>(std::lround(4 + t * 16)));
+        return QString("rgbashift=rh=%1:bh=-%1:rv=%2,noise=alls=%3:allf=t")
+            .arg(px).arg(std::max(1, px / 3)).arg(strength);
+    }
+    if (effect == "vhs") {
+        const int px = std::max(2, static_cast<int>(std::lround(1 + t * 5)));
+        const int grain = std::max(6, static_cast<int>(std::lround(6 + t * 18)));
+        return QString("rgbashift=rh=%1:bh=-%1,noise=alls=%2:allf=t+u,eq=saturation=%3:contrast=%4")
+            .arg(px).arg(grain)
+            .arg(1.0 - t * 0.25, 0, 'f', 2)
+            .arg(1.0 + t * 0.12, 0, 'f', 2);
+    }
+    if (effect == "bw") {
+        return QString("hue=s=%1,eq=contrast=%2")
+            .arg(std::max(0.0, 1.0 - t), 0, 'f', 2)
+            .arg(1.0 + t * 0.16, 0, 'f', 2);
+    }
+    if (effect == "warm") {
+        return QString("colorbalance=rs=%1:gs=%2:bs=-%1,eq=saturation=%3")
+            .arg(t * 0.18, 0, 'f', 3)
+            .arg(t * 0.06, 0, 'f', 3)
+            .arg(1.0 + t * 0.20, 0, 'f', 2);
+    }
+    if (effect == "cyberpunk") {
+        return QString("colorbalance=rs=%1:gs=-%2:bs=%3,eq=contrast=%4:saturation=%5")
+            .arg(t * 0.16, 0, 'f', 3)
+            .arg(t * 0.08, 0, 'f', 3)
+            .arg(t * 0.20, 0, 'f', 3)
+            .arg(1.0 + t * 0.22, 0, 'f', 2)
+            .arg(1.0 + t * 0.40, 0, 'f', 2);
+    }
+    if (effect == "sepia") {
+        return QString("colorchannelmixer=%1:%2:%3:0:%4:%5:%6:0:%7:%8:%9:0")
+            .arg(1.0 - t * 0.607, 0, 'f', 3).arg(t * 0.769, 0, 'f', 3).arg(t * 0.189, 0, 'f', 3)
+            .arg(t * 0.349, 0, 'f', 3).arg(1.0 - t * 0.314, 0, 'f', 3).arg(t * 0.168, 0, 'f', 3)
+            .arg(t * 0.272, 0, 'f', 3).arg(t * 0.534, 0, 'f', 3).arg(1.0 - t * 0.869, 0, 'f', 3);
+    }
+    if (effect == "negative") {
+        return QString("negate");
+    }
+    if (effect == "sketch") {
+        if (minDim < 5)
+            return QString("negate");
+        return QString("edgedetect=mode=colormix:high=%1:low=%2")
+            .arg(std::clamp(0.28 - t * 0.14, 0.08, 0.30), 0, 'f', 2)
+            .arg(std::clamp(0.12 - t * 0.06, 0.03, 0.14), 0, 'f', 2);
+    }
+    if (effect == "vivid") {
+        return QString("eq=saturation=%1:contrast=%2")
+            .arg(1.0 + t * 0.65, 0, 'f', 2)
+            .arg(1.0 + t * 0.18, 0, 'f', 2);
+    }
+    if (effect == "brighten") {
+        return QString("eq=brightness=%1:gamma=%2")
+            .arg(t * 0.26, 0, 'f', 3)
+            .arg(1.0 + t * 0.30, 0, 'f', 2);
+    }
+    if (effect == "darken") {
+        return QString("eq=brightness=-%1:contrast=%2")
+            .arg(t * 0.30, 0, 'f', 3)
+            .arg(1.0 + t * 0.12, 0, 'f', 2);
+    }
+    if (effect == "grain") {
+        const int strength = std::max(4, static_cast<int>(std::lround(t * 32.0)));
+        return QString("noise=alls=%1:allf=t+u").arg(strength);
+    }
+    if (effect == "chroma") {
+        const int px = std::max(2, static_cast<int>(std::lround(1 + t * 11)));
+        return QString("rgbashift=rh=%1:bh=-%1").arg(px);
+    }
+    if (effect == "bloom") {
+        if (minDim < 2)
+            return QString("eq=brightness=%1").arg(t * 0.18, 0, 'f', 3);
+        const double sigma = std::clamp(1.0 + t * 6.0, 0.6, std::max(0.6, minDim * 0.35));
+        return QString("gblur=sigma=%1,eq=brightness=%2:saturation=%3")
+            .arg(sigma, 0, 'f', 2)
+            .arg(t * 0.12, 0, 'f', 3)
+            .arg(1.0 + t * 0.15, 0, 'f', 2);
+    }
+    return QString("gblur=sigma=8");
+}
+
 QString colorPresetFilter(const QString &preset) {
     if (preset == "warm")
         return "colorbalance=rs=0.06:gs=0.02:bs=-0.06:rm=0.04:bm=-0.04,eq=saturation=1.10:contrast=1.03";
@@ -112,6 +213,20 @@ QString colorPresetFilter(const QString &preset) {
         return "eq=contrast=1.10:saturation=1.05:gamma=0.96,unsharp=3:3:0.5:3:3:0.0";
     if (preset == "bw")
         return "hue=s=0,eq=contrast=1.14";
+    if (preset == "teal_orange")
+        return "colorbalance=rs=-0.08:gs=0.02:bs=0.10:rh=0.12:gh=0.04:bh=-0.10,eq=contrast=1.10:saturation=1.14";
+    if (preset == "vintage")
+        return "curves=r='0/0.06 0.5/0.54 1/0.95':g='0/0.04 0.5/0.50 1/0.92':b='0/0.10 0.5/0.46 1/0.84',eq=saturation=0.78:contrast=0.96";
+    if (preset == "cyberpunk")
+        return "colorbalance=rs=0.12:gs=-0.06:bs=0.16:rh=0.08:gh=-0.04:bh=0.14,eq=contrast=1.20:saturation=1.35";
+    if (preset == "noir")
+        return "hue=s=0,curves=all='0/0 0.25/0.12 0.75/0.86 1/1',eq=contrast=1.22";
+    if (preset == "sepia")
+        return "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131";
+    if (preset == "pastel")
+        return "curves=all='0/0.08 0.5/0.56 1/0.96',eq=saturation=0.82:contrast=0.92:brightness=0.03";
+    if (preset == "golden")
+        return "colorbalance=rs=0.14:gs=0.06:bs=-0.12:rm=0.10:gm=0.04:bm=-0.08,eq=saturation=1.18:contrast=1.06:brightness=0.02";
     return {};
 }
 
@@ -121,8 +236,10 @@ QString customColorFilter(const ExportOptions &opts) {
     const double c = std::clamp(opts.colorContrast, -0.5, 0.5);
     const double s = std::clamp(opts.colorSaturation, -1.0, 1.0);
     const double w = std::clamp(opts.colorWarmth, -1.0, 1.0);
+    const double g = std::clamp(opts.colorGamma, -0.5, 0.5);
+    const double sh = std::clamp(opts.sharpenAmount, -1.0, 1.0);
 
-    if (std::abs(b) > 0.005 || std::abs(c) > 0.005 || std::abs(s) > 0.005) {
+    if (std::abs(b) > 0.005 || std::abs(c) > 0.005 || std::abs(s) > 0.005 || std::abs(g) > 0.005) {
         QStringList eqParts;
         if (std::abs(b) > 0.005)
             eqParts << QString("brightness=%1").arg(b, 0, 'f', 3);
@@ -130,6 +247,8 @@ QString customColorFilter(const ExportOptions &opts) {
             eqParts << QString("contrast=%1").arg(1.0 + c, 0, 'f', 3);
         if (std::abs(s) > 0.005)
             eqParts << QString("saturation=%1").arg(1.0 + s, 0, 'f', 3);
+        if (std::abs(g) > 0.005)
+            eqParts << QString("gamma=%1").arg(1.0 + g, 0, 'f', 3);
         filters << ("eq=" + eqParts.join(':'));
     }
 
@@ -142,6 +261,12 @@ QString customColorFilter(const ExportOptions &opts) {
                        .arg(-w * 0.14, 0, 'f', 3);
     }
 
+    if (sh > 0.01) {
+        filters << QString("unsharp=5:5:%1:5:5:0.0").arg(sh * 1.5, 0, 'f', 2);
+    } else if (sh < -0.01) {
+        filters << QString("gblur=sigma=%1").arg(std::abs(sh) * 5.0, 0, 'f', 2);
+    }
+
     return filters.join(',');
 }
 
@@ -150,7 +275,89 @@ bool hasCustomColorAdjustments(const ExportOptions &opts) {
            std::abs(opts.colorContrast) > 0.005 ||
            std::abs(opts.colorSaturation) > 0.005 ||
            std::abs(opts.colorWarmth) > 0.005 ||
+           std::abs(opts.colorGamma) > 0.005 ||
+           std::abs(opts.sharpenAmount) > 0.01 ||
            !opts.lutPath.trimmed().isEmpty();
+}
+
+void computeWorkingFrameSize(const ExportOptions &opts, int *outW, int *outH) {
+    const int rot = ((opts.rotateDegrees % 360) + 360) % 360;
+    int w = (rot == 90 || rot == 270) ? opts.videoHeight : opts.videoWidth;
+    int h = (rot == 90 || rot == 270) ? opts.videoWidth : opts.videoHeight;
+    if (w <= 0 || h <= 0) {
+        w = 1280;
+        h = 720;
+    }
+
+    double arNum = 0.0, arDen = 0.0;
+    if (parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
+        const double targetAR = arNum / arDen;
+        const double srcAR = static_cast<double>(w) / static_cast<double>(h);
+        if (opts.reframeMode == "blur") {
+            if (srcAR > targetAR) {
+                w = makeEven(w);
+                h = makeEven(static_cast<int>(std::lround(w / targetAR)));
+            } else {
+                h = makeEven(h);
+                w = makeEven(static_cast<int>(std::lround(h * targetAR)));
+            }
+        } else {
+            if (srcAR > targetAR) {
+                h = makeEven(h);
+                w = std::min(w, makeEven(static_cast<int>(std::lround(h * targetAR))));
+            } else {
+                w = makeEven(w);
+                h = std::min(h, makeEven(static_cast<int>(std::lround(w / targetAR))));
+            }
+        }
+    }
+
+    if (opts.enhanceVideo) {
+        if (h > w && w < 1080) {
+            h = makeEven(static_cast<int>(std::lround(static_cast<double>(h) * 1080.0 / w)));
+            w = 1080;
+        } else if (w >= h && h < 1080) {
+            w = makeEven(static_cast<int>(std::lround(static_cast<double>(w) * 1080.0 / h)));
+            h = 1080;
+        }
+    }
+
+    *outW = makeEven(w);
+    *outH = makeEven(h);
+}
+
+QStringList buildAudioEffectFilters(const ExportOptions &opts) {
+    QStringList af;
+    if (opts.audioPitch != 0) {
+        const int st = std::clamp(opts.audioPitch, -6, 6);
+        const double ratio = std::pow(2.0, static_cast<double>(st) / 12.0);
+        af << QString("rubberband=pitch=%1").arg(ratio, 0, 'f', 5);
+    }
+    if (std::abs(opts.audioBass) > 0.1)
+        af << QString("bass=g=%1:f=100:w=0.6").arg(std::clamp(opts.audioBass, -10.0, 10.0), 0, 'f', 1);
+    if (std::abs(opts.audioTreble) > 0.1)
+        af << QString("treble=g=%1:f=3500:w=0.6").arg(std::clamp(opts.audioTreble, -10.0, 10.0), 0, 'f', 1);
+
+    if (opts.audioEffect == "reverb")
+        af << "aecho=0.8:0.88:45|90:0.28|0.18";
+    else if (opts.audioEffect == "hall")
+        af << "aecho=0.8:0.9:80|160|240:0.42|0.30|0.20";
+    else if (opts.audioEffect == "slowed_reverb")
+        af << "aecho=0.8:0.9:65|130:0.42|0.28" << "lowpass=f=6500" << "bass=g=3:f=100";
+    else if (opts.audioEffect == "lofi")
+        af << "highpass=f=220" << "lowpass=f=3800" << "acompressor=threshold=-16dB:ratio=4";
+    else if (opts.audioEffect == "telephone")
+        af << "highpass=f=450" << "lowpass=f=2800" << "acompressor=threshold=-18dB:ratio=6";
+    else if (opts.audioEffect == "bass_boost")
+        af << "bass=g=7:f=95:w=0.6";
+    else if (opts.audioEffect == "wide")
+        af << "extrastereo=m=1.8";
+    else if (opts.audioEffect == "underwater")
+        af << "lowpass=f=650" << "aecho=0.8:0.85:50:0.3";
+    else if (opts.audioEffect == "robot")
+        af << "flanger=delay=4:depth=3:regen=40:speed=1.5";
+
+    return af;
 }
 
 struct CachedCapabilities {
@@ -436,7 +643,7 @@ QStringList buildOrigAudioGraphImpl(const ExportOptions &opts, const QString &or
 }
 
 QStringList buildPostAudioFilters(const ExportOptions &opts, double finalDur) {
-    QStringList postAudioFilters;
+    QStringList postAudioFilters = buildAudioEffectFilters(opts);
     if (opts.fadeIn && finalDur > 0.5) {
         const double fadeDur = std::min(0.4, finalDur * 0.25);
         postAudioFilters << QString("afade=t=in:st=0:d=%1").arg(fadeDur, 0, 'f', 3);
@@ -1146,7 +1353,9 @@ bool Backend::canExport() const {
         return hasAudio() || m_videoHasAudio;
     if (m_exportFormat != "mp4" || m_targetSizeMb > 0)
         return true;
-    return hasAudio() || hasActiveVideoEdits() || m_cleanSpeech || m_removeSilence || m_clips.size() > 1;
+    const bool hasAudioFx = m_cleanSpeech || m_audioEffect != "none" || m_audioPitch != 0 ||
+                            std::abs(m_audioBass) > 0.1 || std::abs(m_audioTreble) > 0.1;
+    return hasAudio() || hasActiveVideoEdits() || hasAudioFx || m_removeSilence || m_clips.size() > 1;
 }
 
 // --- Progress parsing helpers ---
@@ -1495,6 +1704,7 @@ QString Backend::defaultOutputPath(const QString &videoPath, bool hasReplacement
 EditSnapshot Backend::captureSnapshot() const {
     EditSnapshot s;
     s.masks = m_masks;
+    s.effectLayers = m_effectLayers;
     s.videoTrimStart = m_videoTrimStart;
     s.videoTrimEnd = m_videoTrimEnd;
     s.playbackSpeed = m_playbackSpeed;
@@ -1515,8 +1725,19 @@ EditSnapshot Backend::captureSnapshot() const {
     s.colorContrast = m_colorContrast;
     s.colorSaturation = m_colorSaturation;
     s.colorWarmth = m_colorWarmth;
+    s.colorGamma = m_colorGamma;
+    s.sharpenAmount = m_sharpenAmount;
     s.lutPath = m_lutPath;
     s.vignette = m_vignette;
+    s.videoEffect = m_videoEffect;
+    s.filmGrain = m_filmGrain;
+    s.chromaShift = m_chromaShift;
+    s.bloomAmount = m_bloomAmount;
+    s.blurAmount = m_blurAmount;
+    s.cinemaBars = m_cinemaBars;
+    s.frameStyle = m_frameStyle;
+    s.zoomLevel = m_zoomLevel;
+    s.cameraMotion = m_cameraMotion;
     s.playbackMode = m_playbackMode;
     s.freezeStartSec = m_freezeStartSec;
     s.freezeEndSec = m_freezeEndSec;
@@ -1524,6 +1745,8 @@ EditSnapshot Backend::captureSnapshot() const {
     s.enhanceVideo = m_enhanceVideo;
     s.overlayText = m_overlayText;
     s.overlayPosition = m_overlayPosition;
+    s.overlayStyle = m_overlayStyle;
+    s.overlaySize = m_overlaySize;
     s.subtitlePath = m_subtitlePath;
     s.originalVolume = m_originalVolume;
     s.newAudioVolume = m_newAudioVolume;
@@ -1533,6 +1756,10 @@ EditSnapshot Backend::captureSnapshot() const {
     s.isolateVocals = m_isolateVocals;
     s.cleanSpeech = m_cleanSpeech;
     s.autoDuck = m_autoDuck;
+    s.audioEffect = m_audioEffect;
+    s.audioPitch = m_audioPitch;
+    s.audioBass = m_audioBass;
+    s.audioTreble = m_audioTreble;
     s.removeSilence = m_removeSilence;
     s.useHardwareEncode = m_useHardwareEncode;
     s.exportFormat = m_exportFormat;
@@ -1545,6 +1772,7 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
                                   std::abs(m_videoTrimEnd - s.videoTrimEnd) > 0.005);
     m_restoringSnapshot = true;
     m_masks = s.masks;
+    m_effectLayers = s.effectLayers;
     m_videoTrimStart = s.videoTrimStart;
     m_videoTrimEnd = s.videoTrimEnd;
     m_playbackSpeed = s.playbackSpeed;
@@ -1565,8 +1793,19 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_colorContrast = s.colorContrast;
     m_colorSaturation = s.colorSaturation;
     m_colorWarmth = s.colorWarmth;
+    m_colorGamma = s.colorGamma;
+    m_sharpenAmount = s.sharpenAmount;
     m_lutPath = s.lutPath;
     m_vignette = s.vignette;
+    m_videoEffect = s.videoEffect;
+    m_filmGrain = s.filmGrain;
+    m_chromaShift = s.chromaShift;
+    m_bloomAmount = s.bloomAmount;
+    m_blurAmount = s.blurAmount;
+    m_cinemaBars = s.cinemaBars;
+    m_frameStyle = s.frameStyle;
+    m_zoomLevel = s.zoomLevel;
+    m_cameraMotion = s.cameraMotion;
     m_playbackMode = s.playbackMode;
     m_freezeStartSec = s.freezeStartSec;
     m_freezeEndSec = s.freezeEndSec;
@@ -1574,6 +1813,8 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_enhanceVideo = s.enhanceVideo;
     m_overlayText = s.overlayText;
     m_overlayPosition = s.overlayPosition;
+    m_overlayStyle = s.overlayStyle;
+    m_overlaySize = s.overlaySize;
     m_subtitlePath = s.subtitlePath;
     m_originalVolume = s.originalVolume;
     m_newAudioVolume = s.newAudioVolume;
@@ -1583,6 +1824,10 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_isolateVocals = s.isolateVocals;
     m_cleanSpeech = s.cleanSpeech;
     m_autoDuck = s.autoDuck;
+    m_audioEffect = s.audioEffect;
+    m_audioPitch = s.audioPitch;
+    m_audioBass = s.audioBass;
+    m_audioTreble = s.audioTreble;
     m_removeSilence = s.removeSilence;
     m_useHardwareEncode = s.useHardwareEncode;
     m_exportFormat = s.exportFormat;
@@ -1595,6 +1840,7 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     emit trimChanged();
     emit effectiveDurationChanged();
     emit masksChanged();
+    emit effectLayersChanged();
     emit historyChanged();
     emit stateChanged();
 }
@@ -1817,12 +2063,14 @@ void Backend::removeClip(int index) {
     if (m_clips.isEmpty()) {
         recalcClipsMetadata(true);
         m_masks.clear();
+        m_effectLayers.clear();
         m_undoStack.clear();
         m_redoStack.clear();
         invalidateSilenceAnalysis();
         invalidatePreviewCache();
         emit clipsChanged();
         emit masksChanged();
+        emit effectLayersChanged();
         emit historyChanged();
         emit stateChanged();
         emit trimChanged();
@@ -1892,7 +2140,7 @@ bool Backend::hasVideoEdits(const ExportOptions &opts) {
         return true;
     const bool trimmed = opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
-    if (trimmed || !opts.masks.isEmpty() || opts.enhanceVideo)
+    if (trimmed || !opts.masks.isEmpty() || !opts.effectLayers.isEmpty() || opts.enhanceVideo)
         return true;
     if (opts.removeSilence && !opts.keptSegments.isEmpty())
         return true;
@@ -1911,6 +2159,14 @@ bool Backend::hasVideoEdits(const ExportOptions &opts) {
     if (hasCustomColorAdjustments(opts))
         return true;
     if (opts.vignette)
+        return true;
+    if (opts.videoEffect != "none" && !opts.videoEffect.isEmpty())
+        return true;
+    if (opts.filmGrain > 0.01 || opts.chromaShift > 0.01 || opts.bloomAmount > 0.01 || opts.blurAmount > 0.01)
+        return true;
+    if (opts.cinemaBars || (opts.frameStyle != "none" && !opts.frameStyle.isEmpty()))
+        return true;
+    if (opts.zoomLevel > 1.01 || (opts.cameraMotion != "none" && !opts.cameraMotion.isEmpty()))
         return true;
     if (opts.playbackMode == "reverse" || opts.playbackMode == "boomerang")
         return true;
@@ -1939,15 +2195,28 @@ int Backend::activeEditCount() const {
     if (m_videoFadeIn || m_videoFadeOut) ++count;
     if (m_colorPreset != "none") ++count;
     if (std::abs(m_colorBrightness) > 0.005 || std::abs(m_colorContrast) > 0.005 ||
-        std::abs(m_colorSaturation) > 0.005 || std::abs(m_colorWarmth) > 0.005) ++count;
+        std::abs(m_colorSaturation) > 0.005 || std::abs(m_colorWarmth) > 0.005 ||
+        std::abs(m_colorGamma) > 0.005 || std::abs(m_sharpenAmount) > 0.01) ++count;
     if (!m_lutPath.trimmed().isEmpty()) ++count;
     if (m_vignette) ++count;
+    if (m_videoEffect != "none") ++count;
+    count += m_effectLayers.size();
+    if (m_filmGrain > 0.01) ++count;
+    if (m_chromaShift > 0.01) ++count;
+    if (m_bloomAmount > 0.01) ++count;
+    if (m_blurAmount > 0.01) ++count;
+    if (m_cinemaBars) ++count;
+    if (m_frameStyle != "none") ++count;
+    if (m_zoomLevel > 1.01) ++count;
+    if (m_cameraMotion != "none") ++count;
     if (m_playbackMode != "normal") ++count;
     if (m_freezeStartSec > 0.01 || m_freezeEndSec > 0.01) ++count;
     if (m_stabilizeVideo) ++count;
     if (m_removeSilence) ++count;
     if (m_cleanSpeech) ++count;
     if (m_autoDuck) ++count;
+    if (m_audioEffect != "none") ++count;
+    if (m_audioPitch != 0 || std::abs(m_audioBass) > 0.1 || std::abs(m_audioTreble) > 0.1) ++count;
     if (!m_overlayText.trimmed().isEmpty()) ++count;
     if (!m_subtitlePath.trimmed().isEmpty()) ++count;
     if (m_useHardwareEncode && hwEncoderAvailable()) ++count;
@@ -1959,9 +2228,15 @@ bool Backend::hasHeavyEffects() const {
         return true;
     if (!m_masks.isEmpty())
         return true;
+    if (!m_effectLayers.isEmpty())
+        return true;
     if (m_removeSilence)
         return true;
     if (!m_lutPath.trimmed().isEmpty())
+        return true;
+    if (m_videoEffect == "pixel" || m_videoEffect == "sketch" || m_videoEffect == "trails" || m_videoEffect == "dreamy")
+        return true;
+    if (m_bloomAmount > 0.01 || m_cameraMotion != "none")
         return true;
     if (m_smoothSlowMo == "optical" && (m_playbackSpeed < 0.99 || m_speedRampEnabled))
         return true;
@@ -2120,6 +2395,58 @@ void Backend::setAutoDuck(bool enabled) {
     if (m_autoDuck && m_originalVolume < 0.05 && m_videoHasAudio)
         m_originalVolume = 0.85;
     emit stateChanged();
+}
+
+void Backend::setAudioEffect(const QString &effect) {
+    static const QStringList valid{
+        "none", "reverb", "hall", "slowed_reverb", "lofi",
+        "telephone", "bass_boost", "wide", "underwater", "robot"
+    };
+    const QString norm = valid.contains(effect) ? effect : QString("none");
+    if (m_audioEffect == norm)
+        return;
+    recordUndoSnapshot();
+    m_audioEffect = norm;
+    emit stateChanged();
+}
+
+void Backend::setAudioPitch(int semitones) {
+    const int clamped = std::clamp(semitones, -6, 6);
+    if (m_audioPitch == clamped)
+        return;
+    recordUndoSnapshot("audioPitch");
+    m_audioPitch = clamped;
+    emit stateChanged();
+}
+
+void Backend::setAudioBass(double db) {
+    const double clamped = std::clamp(db, -10.0, 10.0);
+    if (std::abs(clamped - m_audioBass) < 0.1)
+        return;
+    recordUndoSnapshot("audioBass");
+    m_audioBass = clamped;
+    emit stateChanged();
+}
+
+void Backend::setAudioTreble(double db) {
+    const double clamped = std::clamp(db, -10.0, 10.0);
+    if (std::abs(clamped - m_audioTreble) < 0.1)
+        return;
+    recordUndoSnapshot("audioTreble");
+    m_audioTreble = clamped;
+    emit stateChanged();
+}
+
+void Backend::resetAudioEffects() {
+    if (m_audioEffect == "none" && m_audioPitch == 0 &&
+        std::abs(m_audioBass) < 0.1 && std::abs(m_audioTreble) < 0.1)
+        return;
+    beginEditGroup();
+    setAudioEffect("none");
+    setAudioPitch(0);
+    setAudioBass(0.0);
+    setAudioTreble(0.0);
+    endEditGroup();
 }
 
 void Backend::setRemoveSilence(bool enabled) {
@@ -2369,7 +2696,10 @@ void Backend::setVideoFadeOut(bool enabled) {
 }
 
 void Backend::setColorPreset(const QString &preset) {
-    static const QStringList valid{"none", "warm", "moody", "vivid", "crisp", "bw"};
+    static const QStringList valid{
+        "none", "warm", "moody", "vivid", "crisp", "bw",
+        "teal_orange", "vintage", "cyberpunk", "noir", "sepia", "pastel", "golden"
+    };
     const QString norm = valid.contains(preset) ? preset : QString("none");
     if (m_colorPreset == norm)
         return;
@@ -2415,6 +2745,26 @@ void Backend::setColorWarmth(double value) {
         return;
     recordUndoSnapshot("warmth");
     m_colorWarmth = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setColorGamma(double value) {
+    const double clamped = std::clamp(value, -0.5, 0.5);
+    if (std::abs(clamped - m_colorGamma) < 0.005)
+        return;
+    recordUndoSnapshot("gamma");
+    m_colorGamma = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setSharpenAmount(double value) {
+    const double clamped = std::clamp(value, -1.0, 1.0);
+    if (std::abs(clamped - m_sharpenAmount) < 0.01)
+        return;
+    recordUndoSnapshot("sharpen");
+    m_sharpenAmount = clamped;
     invalidatePreviewCache();
     emit stateChanged();
 }
@@ -2473,6 +2823,7 @@ void Backend::clearLut() {
 void Backend::resetColorAdjustments() {
     if (std::abs(m_colorBrightness) < 0.005 && std::abs(m_colorContrast) < 0.005 &&
         std::abs(m_colorSaturation) < 0.005 && std::abs(m_colorWarmth) < 0.005 &&
+        std::abs(m_colorGamma) < 0.005 && std::abs(m_sharpenAmount) < 0.01 &&
         m_lutPath.isEmpty())
         return;
     beginEditGroup();
@@ -2480,6 +2831,8 @@ void Backend::resetColorAdjustments() {
     setColorContrast(0.0);
     setColorSaturation(0.0);
     setColorWarmth(0.0);
+    setColorGamma(0.0);
+    setSharpenAmount(0.0);
     clearLut();
     endEditGroup();
 }
@@ -2491,6 +2844,115 @@ void Backend::setVignette(bool enabled) {
     m_vignette = enabled;
     invalidatePreviewCache();
     emit stateChanged();
+}
+
+void Backend::setVideoEffect(const QString &effect) {
+    static const QStringList valid{
+        "none", "vhs", "glitch", "dreamy", "pixel", "sketch", "trails", "mirror", "negative"
+    };
+    const QString norm = valid.contains(effect) ? effect : QString("none");
+    if (m_videoEffect == norm)
+        return;
+    recordUndoSnapshot();
+    m_videoEffect = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setFilmGrain(double value) {
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    if (std::abs(clamped - m_filmGrain) < 0.01)
+        return;
+    recordUndoSnapshot("filmGrain");
+    m_filmGrain = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setChromaShift(double value) {
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    if (std::abs(clamped - m_chromaShift) < 0.01)
+        return;
+    recordUndoSnapshot("chromaShift");
+    m_chromaShift = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setBloomAmount(double value) {
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    if (std::abs(clamped - m_bloomAmount) < 0.01)
+        return;
+    recordUndoSnapshot("bloomAmount");
+    m_bloomAmount = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setBlurAmount(double value) {
+    const double clamped = std::clamp(value, 0.0, 1.0);
+    if (std::abs(clamped - m_blurAmount) < 0.01)
+        return;
+    recordUndoSnapshot("blurAmount");
+    m_blurAmount = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setCinemaBars(bool enabled) {
+    if (m_cinemaBars == enabled)
+        return;
+    recordUndoSnapshot();
+    m_cinemaBars = enabled;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setFrameStyle(const QString &style) {
+    static const QStringList valid{"none", "thin", "polaroid", "film"};
+    const QString norm = valid.contains(style) ? style : QString("none");
+    if (m_frameStyle == norm)
+        return;
+    recordUndoSnapshot();
+    m_frameStyle = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setZoomLevel(double value) {
+    const double clamped = std::clamp(value, 1.0, 2.0);
+    if (std::abs(clamped - m_zoomLevel) < 0.01)
+        return;
+    recordUndoSnapshot("zoomLevel");
+    m_zoomLevel = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setCameraMotion(const QString &motion) {
+    static const QStringList valid{"none", "zoom_in", "zoom_out", "pan_left", "pan_right", "shake", "pulse"};
+    const QString norm = valid.contains(motion) ? motion : QString("none");
+    if (m_cameraMotion == norm)
+        return;
+    recordUndoSnapshot();
+    m_cameraMotion = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::resetVisualEffects() {
+    if (m_videoEffect == "none" && m_filmGrain < 0.01 && m_chromaShift < 0.01 &&
+        m_bloomAmount < 0.01 && m_blurAmount < 0.01 && !m_cinemaBars && m_frameStyle == "none")
+        return;
+    beginEditGroup();
+    setVideoEffect("none");
+    setFilmGrain(0.0);
+    setChromaShift(0.0);
+    setBloomAmount(0.0);
+    setBlurAmount(0.0);
+    setCinemaBars(false);
+    setFrameStyle("none");
+    endEditGroup();
 }
 
 void Backend::setPlaybackMode(const QString &mode) {
@@ -2558,6 +3020,27 @@ void Backend::setOverlayPosition(const QString &position) {
         return;
     recordUndoSnapshot();
     m_overlayPosition = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setOverlayStyle(const QString &style) {
+    static const QStringList valid{"pill", "bold", "neon", "minimal", "cinema"};
+    const QString norm = valid.contains(style) ? style : QString("pill");
+    if (m_overlayStyle == norm)
+        return;
+    recordUndoSnapshot();
+    m_overlayStyle = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setOverlaySize(const QString &size) {
+    const QString norm = (size == "small" || size == "large") ? size : QString("medium");
+    if (m_overlaySize == norm)
+        return;
+    recordUndoSnapshot();
+    m_overlaySize = norm;
     invalidatePreviewCache();
     emit stateChanged();
 }
@@ -2673,20 +3156,41 @@ void Backend::resetVideoEdits() {
     m_colorContrast = 0.0;
     m_colorSaturation = 0.0;
     m_colorWarmth = 0.0;
+    m_colorGamma = 0.0;
+    m_sharpenAmount = 0.0;
     m_lutPath.clear();
     m_vignette = false;
+    m_videoEffect = "none";
+    m_filmGrain = 0.0;
+    m_chromaShift = 0.0;
+    m_bloomAmount = 0.0;
+    m_blurAmount = 0.0;
+    m_cinemaBars = false;
+    m_frameStyle = "none";
+    m_zoomLevel = 1.0;
+    m_cameraMotion = "none";
     m_playbackMode = "normal";
     m_freezeStartSec = 0.0;
     m_freezeEndSec = 0.0;
     m_stabilizeVideo = false;
     m_overlayText.clear();
     m_overlayPosition = "bottom";
+    m_overlayStyle = "pill";
+    m_overlaySize = "medium";
     m_subtitlePath.clear();
     m_removeSilence = false;
     m_cleanSpeech = false;
     m_autoDuck = false;
+    m_audioEffect = "none";
+    m_audioPitch = 0;
+    m_audioBass = 0.0;
+    m_audioTreble = 0.0;
     m_useHardwareEncode = false;
+    const bool hadLayers = !m_effectLayers.isEmpty();
+    m_effectLayers.clear();
     invalidatePreviewCache();
+    if (hadLayers)
+        emit effectLayersChanged();
     emit effectiveDurationChanged();
     emit stateChanged();
 }
@@ -2794,6 +3298,158 @@ void Backend::clearMasks() {
     m_masks.clear();
     invalidatePreviewCache();
     emit masksChanged();
+    emit stateChanged();
+}
+
+bool Backend::isValidLayerEffect(const QString &effect) {
+    static const QStringList valid{
+        "blur", "pixel", "glitch", "vhs", "bw", "warm", "cyberpunk", "sepia",
+        "negative", "sketch", "vivid", "brighten", "darken", "grain", "chroma", "bloom"
+    };
+    return valid.contains(effect);
+}
+
+QVariantList Backend::effectLayers() const {
+    QVariantList out;
+    out.reserve(m_effectLayers.size());
+    for (const EffectLayer &l : m_effectLayers) {
+        QVariantMap m;
+        m.insert("id", l.id);
+        m.insert("effect", l.effect);
+        m.insert("intensity", l.intensity);
+        m.insert("hasRegion", l.hasRegion);
+        m.insert("x", l.x);
+        m.insert("y", l.y);
+        m.insert("w", l.w);
+        m.insert("h", l.h);
+        m.insert("hasTimeRange", l.hasTimeRange);
+        m.insert("start", l.start);
+        m.insert("end", l.end);
+        out.append(m);
+    }
+    return out;
+}
+
+EffectLayer Backend::clampEffectLayerToVideo(const EffectLayer &layer, int videoWidth, int videoHeight) {
+    EffectLayer out = layer;
+    out.effect = isValidLayerEffect(out.effect) ? out.effect : QString("blur");
+    out.intensity = std::clamp(out.intensity, 0.1, 1.0);
+    if (!out.hasRegion)
+        return out;
+
+    if (videoWidth < 1 || videoHeight < 1) {
+        out.x = std::max(0, out.x);
+        out.y = std::max(0, out.y);
+        out.w = std::max(1, out.w);
+        out.h = std::max(1, out.h);
+        return out;
+    }
+
+    out.x = std::clamp(out.x, 0, videoWidth - 1);
+    out.y = std::clamp(out.y, 0, videoHeight - 1);
+    out.w = std::clamp(out.w, 1, videoWidth - out.x);
+    out.h = std::clamp(out.h, 1, videoHeight - out.y);
+    return out;
+}
+
+QString Backend::addEffectLayer(const QString &effect, double intensity,
+                                bool hasRegion, int x, int y, int w, int h,
+                                bool hasTimeRange, double start, double end) {
+    EffectLayer layer;
+    layer.id = QUuid::createUuid().toString(QUuid::Id128).left(10);
+    layer.effect = isValidLayerEffect(effect) ? effect : QString("blur");
+    layer.intensity = std::clamp(intensity, 0.1, 1.0);
+    layer.hasRegion = hasRegion;
+    if (hasRegion) {
+        layer.x = x;
+        layer.y = y;
+        layer.w = std::max(1, w);
+        layer.h = std::max(1, h);
+    } else if (m_videoWidth > 0 && m_videoHeight > 0) {
+        // Store a sensible default pixel box in case user switches from Full Frame to Pixel Box.
+        layer.x = m_videoWidth / 4;
+        layer.y = m_videoHeight / 4;
+        layer.w = std::max(1, m_videoWidth / 2);
+        layer.h = std::max(1, m_videoHeight / 2);
+    }
+    layer = clampEffectLayerToVideo(layer, m_videoWidth, m_videoHeight);
+
+    layer.hasTimeRange = hasTimeRange && (end > start);
+    if (layer.hasTimeRange) {
+        const double maxDur = std::max(0.1, m_videoDuration > 0.0 ? m_videoDuration : end);
+        layer.start = std::clamp(start, 0.0, std::max(0.0, maxDur - 0.1));
+        layer.end = std::clamp(end, layer.start + 0.1, maxDur);
+    }
+
+    recordUndoSnapshot();
+    m_effectLayers.append(layer);
+    invalidatePreviewCache();
+    emit effectLayersChanged();
+    emit stateChanged();
+    return layer.id;
+}
+
+void Backend::updateEffectLayer(const QString &id, const QString &effect, double intensity,
+                                bool hasRegion, int x, int y, int w, int h,
+                                bool hasTimeRange, double start, double end) {
+    for (int i = 0; i < m_effectLayers.size(); ++i) {
+        if (m_effectLayers[i].id == id) {
+            EffectLayer updated = m_effectLayers[i];
+            updated.effect = isValidLayerEffect(effect) ? effect : updated.effect;
+            updated.intensity = std::clamp(intensity, 0.1, 1.0);
+            updated.hasRegion = hasRegion;
+            if (hasRegion) {
+                updated.x = x;
+                updated.y = y;
+                updated.w = std::max(1, w);
+                updated.h = std::max(1, h);
+                updated = clampEffectLayerToVideo(updated, m_videoWidth, m_videoHeight);
+            } else {
+                // Keep stored box values intact so toggling Pixel Box back restores them.
+                updated.x = std::max(0, x);
+                updated.y = std::max(0, y);
+                updated.w = std::max(1, w);
+                updated.h = std::max(1, h);
+            }
+            updated.hasTimeRange = hasTimeRange && (end > start);
+            if (updated.hasTimeRange) {
+                const double maxDur = std::max(0.1, m_videoDuration > 0.0 ? m_videoDuration : end);
+                updated.start = std::clamp(start, 0.0, std::max(0.0, maxDur - 0.1));
+                updated.end = std::clamp(end, updated.start + 0.1, maxDur);
+            } else {
+                updated.start = 0.0;
+                updated.end = 0.0;
+            }
+            recordUndoSnapshot("fxLayer_" + id);
+            m_effectLayers[i] = updated;
+            invalidatePreviewCache();
+            emit effectLayersChanged();
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
+void Backend::removeEffectLayer(const QString &id) {
+    for (int i = 0; i < m_effectLayers.size(); ++i) {
+        if (m_effectLayers[i].id == id) {
+            recordUndoSnapshot();
+            m_effectLayers.removeAt(i);
+            invalidatePreviewCache();
+            emit effectLayersChanged();
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
+void Backend::clearEffectLayers() {
+    if (m_effectLayers.isEmpty())
+        return;
+    recordUndoSnapshot();
+    m_effectLayers.clear();
+    invalidatePreviewCache();
+    emit effectLayersChanged();
     emit stateChanged();
 }
 
@@ -3040,6 +3696,7 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
     if (m_speedRampEnabled)
         clampRampToTrim();
     m_masks.clear();
+    m_effectLayers.clear();
     m_undoStack.clear();
     m_redoStack.clear();
     m_lastUndoTag.clear();
@@ -3056,6 +3713,7 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
     emit trimChanged();
     emit effectiveDurationChanged();
     emit masksChanged();
+    emit effectLayersChanged();
     emit historyChanged();
     return true;
 }
@@ -3257,6 +3915,52 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
         linear << filter;
     }
 
+    // 2.2. Per-pixel & per-second Effect Layers (applied in source coordinates and source time).
+    for (int i = 0; i < opts.effectLayers.size(); ++i) {
+        const EffectLayer layer = clampEffectLayerToVideo(opts.effectLayers.at(i), opts.videoWidth, opts.videoHeight);
+        QString enableClause;
+        if (includeTemporalFilters && layer.hasTimeRange && layer.end > layer.start) {
+            const double relStart = std::max(0.0, layer.start - trimStart);
+            const double relEnd = layer.end - trimStart;
+            if (relEnd <= 0.05)
+                continue;
+            enableClause = QString(":enable='between(t,%1,%2)'")
+                               .arg(relStart, 0, 'f', 3)
+                               .arg(std::max(relStart + 0.05, relEnd), 0, 'f', 3);
+        }
+
+        const int boxW = layer.hasRegion ? layer.w : (opts.videoWidth > 0 ? opts.videoWidth : 1280);
+        const int boxH = layer.hasRegion ? layer.h : (opts.videoHeight > 0 ? opts.videoHeight : 720);
+        const QString fxFilter = buildEffectLayerFilter(layer.effect, layer.intensity, boxW, boxH);
+
+        if (!layer.hasRegion && enableClause.isEmpty()) {
+            // Untimed full-frame layer can stay linear.
+            linear << fxFilter;
+        } else {
+            isComplex = true;
+            flushLinear(QString("[vfxpre%1]").arg(i));
+            const QString baseLbl = QString("[vfxb%1]").arg(i);
+            const QString regLbl = QString("[vfxr%1]").arg(i);
+            const QString filtLbl = QString("[vfxf%1]").arg(i);
+            const QString outLbl = QString("[vfxo%1]").arg(i);
+            graphSegments << QString("%1split=2%2%3").arg(cur, baseLbl, regLbl);
+            if (layer.hasRegion) {
+                graphSegments << QString("%1format=rgba,crop=w=%2:h=%3:x=%4:y=%5,%6%7")
+                                     .arg(regLbl)
+                                     .arg(layer.w).arg(layer.h).arg(layer.x).arg(layer.y)
+                                     .arg(fxFilter, filtLbl);
+                graphSegments << QString("%1%2overlay=x=%3:y=%4%5%6")
+                                     .arg(baseLbl, filtLbl)
+                                     .arg(layer.x).arg(layer.y)
+                                     .arg(enableClause, outLbl);
+            } else {
+                graphSegments << QString("%1format=rgba,%2%3").arg(regLbl, fxFilter, filtLbl);
+                graphSegments << QString("%1%2overlay=x=0:y=0%3%4").arg(baseLbl, filtLbl, enableClause, outLbl);
+            }
+            cur = outLbl;
+        }
+    }
+
     // 2.5. Silence / dead-air jump-cut slicing (before flip/reframe/speed while timestamps are 1:1 with trimmed source).
     if (includeTemporalFilters && opts.removeSilence && !opts.keptSegments.isEmpty() && trimDur > 0.1) {
         QList<TimeRange> validSegs;
@@ -3383,6 +4087,55 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
         linear << "eq=contrast=1.04:saturation=1.06:brightness=0.01";
     }
 
+    // 5b. Static Zoom punch-in & Dynamic Camera Motion (Ken Burns / Pan / Shake / Beat Pulse).
+    const double zoom = std::clamp(opts.zoomLevel, 1.0, 2.0);
+    if (zoom > 1.01) {
+        int workW = 1280, workH = 720;
+        computeWorkingFrameSize(opts, &workW, &workH);
+        linear << QString("crop=w='trunc(iw/%1/2)*2':h='trunc(ih/%1/2)*2':x='(iw-ow)/2':y='(ih-oh)/2'")
+                      .arg(zoom, 0, 'f', 3);
+        if (opts.videoWidth > 0 && opts.videoHeight > 0)
+            linear << QString("scale=%1:%2:flags=lanczos").arg(workW).arg(workH);
+        else
+            linear << QString("scale=w='trunc(iw*%1/2)*2':h='trunc(ih*%1/2)*2':flags=lanczos").arg(zoom, 0, 'f', 3);
+    }
+
+    if (includeTemporalFilters && opts.cameraMotion != "none" && !opts.cameraMotion.isEmpty()) {
+        int workW = 1280, workH = 720;
+        computeWorkingFrameSize(opts, &workW, &workH);
+        const double motDur = std::max(0.5, computePreSpeedDuration(opts));
+        if (opts.cameraMotion == "zoom_in") {
+            linear << QString("scale=w='max(%1,trunc(iw*(1+0.18*min(1,t/%3))/2)*2)':"
+                              "h='max(%2,trunc(ih*(1+0.18*min(1,t/%3))/2)*2)':eval=frame")
+                          .arg(workW).arg(workH).arg(motDur, 0, 'f', 2);
+            linear << QString("crop=w=%1:h=%2:x='(iw-ow)/2':y='(ih-oh)/2'").arg(workW).arg(workH);
+        } else if (opts.cameraMotion == "zoom_out") {
+            linear << QString("scale=w='max(%1,trunc(iw*(1.18-0.18*min(1,t/%3))/2)*2)':"
+                              "h='max(%2,trunc(ih*(1.18-0.18*min(1,t/%3))/2)*2)':eval=frame")
+                          .arg(workW).arg(workH).arg(motDur, 0, 'f', 2);
+            linear << QString("crop=w=%1:h=%2:x='(iw-ow)/2':y='(ih-oh)/2'").arg(workW).arg(workH);
+        } else if (opts.cameraMotion == "pan_left") {
+            linear << "scale=w='trunc(iw*1.16/2)*2':h='trunc(ih*1.16/2)*2'";
+            linear << QString("crop=w='trunc(iw/1.16/2)*2':h='trunc(ih/1.16/2)*2':"
+                              "x='(iw-ow)*(1-min(1,t/%1))':y='(ih-oh)/2'")
+                          .arg(motDur, 0, 'f', 2);
+        } else if (opts.cameraMotion == "pan_right") {
+            linear << "scale=w='trunc(iw*1.16/2)*2':h='trunc(ih*1.16/2)*2'";
+            linear << QString("crop=w='trunc(iw/1.16/2)*2':h='trunc(ih/1.16/2)*2':"
+                              "x='(iw-ow)*min(1,t/%1)':y='(ih-oh)/2'")
+                          .arg(motDur, 0, 'f', 2);
+        } else if (opts.cameraMotion == "shake") {
+            linear << "scale=w='trunc(iw*1.10/2)*2':h='trunc(ih*1.10/2)*2'";
+            linear << "crop=w='trunc(iw/1.10/2)*2':h='trunc(ih/1.10/2)*2':"
+                      "x='(iw-ow)/2+sin(t*19)*(iw-ow)*0.32':y='(ih-oh)/2+cos(t*15)*(ih-oh)*0.32'";
+        } else if (opts.cameraMotion == "pulse") {
+            linear << QString("scale=w='max(%1,trunc(iw*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':"
+                              "h='max(%2,trunc(ih*(1.04+0.05*abs(sin(t*PI*2)))/2)*2)':eval=frame")
+                          .arg(workW).arg(workH);
+            linear << QString("crop=w=%1:h=%2:x='(iw-ow)/2':y='(ih-oh)/2'").arg(workW).arg(workH);
+        }
+    }
+
     // 6. Speed / Slow-Mo / Smooth-Interp / 1-Segment Speed Ramp.
     if (includeTemporalFilters) {
         const double baseSpeed = std::clamp(opts.playbackSpeed, 0.25, 2.0);
@@ -3479,6 +4232,70 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
     if (opts.vignette)
         linear << "vignette=PI/4";
 
+    // 9b. Creative Visual FX & Stackable Overlays.
+    if (opts.videoEffect == "vhs") {
+        linear << "chromashift=cbh=-3:crh=3" << "noise=alls=14:allf=t+u" << "eq=saturation=0.88:contrast=1.06";
+    } else if (opts.videoEffect == "glitch") {
+        linear << "rgbashift=rh=-6:bh=6:rv=2:bv=-2" << "eq=contrast=1.14:saturation=1.15";
+    } else if (opts.videoEffect == "dreamy") {
+        isComplex = true;
+        flushLinear("[vpre_dr]");
+        graphSegments << QString("%1split=2[vdr0][vdr1]").arg(cur);
+        graphSegments << "[vdr1]gblur=sigma=14,eq=brightness=0.06[vdrb]";
+        graphSegments << "[vdr0][vdrb]blend=all_mode=screen:all_opacity=0.38[vdro]";
+        cur = "[vdro]";
+    } else if (opts.videoEffect == "pixel") {
+        linear << "pixelize=w=12:h=12";
+    } else if (opts.videoEffect == "sketch") {
+        linear << "edgedetect=low=0.1:high=0.35:mode=colormix";
+    } else if (opts.videoEffect == "trails") {
+        linear << "lagfun=decay=0.92";
+    } else if (opts.videoEffect == "mirror") {
+        isComplex = true;
+        flushLinear("[vpre_mir]");
+        graphSegments << QString("%1crop=trunc(iw/4)*2:ih:0:0,split=2[vml][vmr0]").arg(cur);
+        graphSegments << "[vmr0]hflip[vmr]";
+        graphSegments << "[vml][vmr]hstack[vmir]";
+        cur = "[vmir]";
+    } else if (opts.videoEffect == "negative") {
+        linear << "negate";
+    }
+
+    if (opts.blurAmount > 0.01) {
+        const double sigma = std::clamp(opts.blurAmount, 0.0, 1.0) * 18.0;
+        linear << QString("gblur=sigma=%1").arg(sigma, 0, 'f', 2);
+    }
+    if (opts.chromaShift > 0.01) {
+        const int px = std::max(1, static_cast<int>(std::lround(std::clamp(opts.chromaShift, 0.0, 1.0) * 10.0)));
+        linear << QString("rgbashift=rh=-%1:bh=%1").arg(px);
+    }
+    if (opts.bloomAmount > 0.01) {
+        isComplex = true;
+        flushLinear("[vpre_bl]");
+        const double opacity = std::clamp(opts.bloomAmount, 0.0, 1.0) * 0.55;
+        graphSegments << QString("%1split=2[vbl0][vbl1]").arg(cur);
+        graphSegments << "[vbl1]gblur=sigma=14,eq=brightness=0.05[vblb]";
+        graphSegments << QString("[vbl0][vblb]blend=all_mode=screen:all_opacity=%1[vblo]").arg(opacity, 0, 'f', 2);
+        cur = "[vblo]";
+    }
+    if (opts.filmGrain > 0.01) {
+        const int strength = 4 + static_cast<int>(std::lround(std::clamp(opts.filmGrain, 0.0, 1.0) * 24.0));
+        linear << QString("noise=alls=%1:allf=t+u").arg(strength);
+    }
+    if (opts.cinemaBars) {
+        linear << "drawbox=x=0:y=0:w=iw:h=ih*0.12:color=black@1:t=fill"
+               << "drawbox=x=0:y=ih-ih*0.12:w=iw:h=ih*0.12:color=black@1:t=fill";
+    }
+    if (opts.frameStyle == "thin") {
+        linear << "drawbox=x=0:y=0:w=iw:h=ih:color=white@0.92:t=max(4\\,min(iw\\,ih)/70)";
+    } else if (opts.frameStyle == "polaroid") {
+        linear << "pad=iw+round(iw*0.08):ih+round(ih*0.16):(ow-iw)/2:round(ih*0.04):white"
+               << "scale=w='trunc(iw/2)*2':h='trunc(ih/2)*2'";
+    } else if (opts.frameStyle == "film") {
+        linear << "drawbox=x=0:y=0:w=iw*0.045:h=ih:color=black@1:t=fill"
+               << "drawbox=x=iw-iw*0.045:y=0:w=iw*0.045:h=ih:color=black@1:t=fill";
+    }
+
     // 10. Video Fade In / Out.
     if (includeTemporalFilters) {
         const double finalDur = computeEffectiveDuration(opts);
@@ -3495,7 +4312,7 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
         }
     }
 
-    // 11. Quick Text Overlay & Subtitle Burn-In.
+    // 11. Quick Text Overlay (5 typography styles & 3 sizes) & Subtitle Burn-In.
     const QString textTrimmed = opts.overlayText.trimmed();
     if (!textTrimmed.isEmpty()) {
         QString yExpr = "h-text_h-h*0.08";
@@ -3503,10 +4320,28 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
             yExpr = "h*0.08";
         else if (opts.overlayPosition == "center")
             yExpr = "(h-text_h)/2";
-        linear << QString("drawtext=text='%1':font='Sans Bold':fontsize=max(24\\,h/22):"
-                          "fontcolor=white:borderw=2:bordercolor=black@0.85:"
-                          "box=1:boxcolor=black@0.45:boxborderw=10:x=(w-text_w)/2:y=%2")
-                      .arg(escapeDrawtextText(textTrimmed), yExpr);
+
+        QString sizeExpr = "max(24\\,h/22)";
+        if (opts.overlaySize == "small")
+            sizeExpr = "max(18\\,h/28)";
+        else if (opts.overlaySize == "large")
+            sizeExpr = "max(32\\,h/15)";
+
+        QString styleParams;
+        if (opts.overlayStyle == "bold") {
+            styleParams = "font='Sans Bold':fontcolor=white:borderw=4:bordercolor=black@0.95";
+        } else if (opts.overlayStyle == "neon") {
+            styleParams = "font='Sans Bold':fontcolor=#FFD60A:borderw=3:bordercolor=black@0.9:shadowcolor=#FFD60A@0.45:shadowx=0:shadowy=0";
+        } else if (opts.overlayStyle == "minimal") {
+            styleParams = "font='Sans':fontcolor=white:shadowcolor=black@0.75:shadowx=2:shadowy=2";
+        } else if (opts.overlayStyle == "cinema") {
+            styleParams = "font='Sans Bold':fontcolor=#FDE047:borderw=2:bordercolor=black@0.9:shadowcolor=black@0.7:shadowx=2:shadowy=2";
+        } else {
+            styleParams = "font='Sans Bold':fontcolor=white:borderw=2:bordercolor=black@0.85:box=1:boxcolor=black@0.45:boxborderw=10";
+        }
+
+        linear << QString("drawtext=text='%1':%2:fontsize=%3:x=(w-text_w)/2:y=%4")
+                      .arg(escapeDrawtextText(textTrimmed), styleParams, sizeExpr, yExpr);
     }
     if (!opts.subtitlePath.trimmed().isEmpty()) {
         linear << QString("subtitles='%1'").arg(escapeFilterValue(opts.subtitlePath.trimmed()));
@@ -3715,8 +4550,24 @@ QStringList Backend::buildFrameExportArgs(const ExportOptions &opts, double time
         args << "-ss" << QString::number(ts, 'f', 3);
     args << "-i" << opts.videoPath;
 
+    // Filter timed masks & effect layers to those active at this exact frame timestamp.
+    ExportOptions frameOpts = opts;
+    QList<MaskBox> activeMasks;
+    for (const MaskBox &m : opts.masks) {
+        if (!m.hasTimeRange || (ts >= m.start - 0.02 && ts <= m.end + 0.02))
+            activeMasks.append(m);
+    }
+    frameOpts.masks = activeMasks;
+
+    QList<EffectLayer> activeLayers;
+    for (const EffectLayer &l : opts.effectLayers) {
+        if (!l.hasTimeRange || (ts >= l.start - 0.02 && ts <= l.end + 0.02))
+            activeLayers.append(l);
+    }
+    frameOpts.effectLayers = activeLayers;
+
     bool isComplex = false;
-    const QString vf = buildVideoFilterGraph(opts, "[0:v:0]", "[vout]", &isComplex, false, false);
+    const QString vf = buildVideoFilterGraph(frameOpts, "[0:v:0]", "[vout]", &isComplex, false, false);
     if (isComplex) {
         args << "-filter_complex" << vf << "-map" << "[vout]";
     } else {
@@ -4154,10 +5005,15 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
     opts.normalizeLoudness = m_normalizeLoudness;
     opts.cleanSpeech = m_cleanSpeech;
     opts.autoDuck = m_autoDuck;
+    opts.audioEffect = m_audioEffect;
+    opts.audioPitch = m_audioPitch;
+    opts.audioBass = m_audioBass;
+    opts.audioTreble = m_audioTreble;
     opts.removeSilence = m_removeSilence;
     opts.keptSegments = m_keptSegments;
     opts.enhanceVideo = m_enhanceVideo;
     opts.masks = m_masks;
+    opts.effectLayers = m_effectLayers;
 
     opts.playbackSpeed = m_playbackSpeed;
     opts.smoothSlowMo = m_smoothSlowMo;
@@ -4181,8 +5037,19 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
     opts.colorContrast = m_colorContrast;
     opts.colorSaturation = m_colorSaturation;
     opts.colorWarmth = m_colorWarmth;
+    opts.colorGamma = m_colorGamma;
+    opts.sharpenAmount = m_sharpenAmount;
     opts.lutPath = m_lutPath;
     opts.vignette = m_vignette;
+    opts.videoEffect = m_videoEffect;
+    opts.filmGrain = m_filmGrain;
+    opts.chromaShift = m_chromaShift;
+    opts.bloomAmount = m_bloomAmount;
+    opts.blurAmount = m_blurAmount;
+    opts.cinemaBars = m_cinemaBars;
+    opts.frameStyle = m_frameStyle;
+    opts.zoomLevel = m_zoomLevel;
+    opts.cameraMotion = m_cameraMotion;
 
     opts.playbackMode = m_playbackMode;
 
@@ -4193,6 +5060,8 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
 
     opts.overlayText = m_overlayText;
     opts.overlayPosition = m_overlayPosition;
+    opts.overlayStyle = m_overlayStyle;
+    opts.overlaySize = m_overlaySize;
     opts.subtitlePath = m_subtitlePath;
 
     opts.useHardwareEncode = allowHardwareEncode && m_useHardwareEncode && !m_hwEncoderName.isEmpty();
@@ -4930,10 +5799,15 @@ void Backend::clearAll() {
     m_normalizeLoudness = false;
     m_cleanSpeech = false;
     m_autoDuck = false;
+    m_audioEffect = "none";
+    m_audioPitch = 0;
+    m_audioBass = 0.0;
+    m_audioTreble = 0.0;
     m_removeSilence = false;
     m_isolateVocals = false;
     m_enhanceVideo = false;
     m_masks.clear();
+    m_effectLayers.clear();
     m_undoStack.clear();
     m_redoStack.clear();
     m_lastUndoTag.clear();
@@ -4956,14 +5830,27 @@ void Backend::clearAll() {
     m_colorContrast = 0.0;
     m_colorSaturation = 0.0;
     m_colorWarmth = 0.0;
+    m_colorGamma = 0.0;
+    m_sharpenAmount = 0.0;
     m_lutPath.clear();
     m_vignette = false;
+    m_videoEffect = "none";
+    m_filmGrain = 0.0;
+    m_chromaShift = 0.0;
+    m_bloomAmount = 0.0;
+    m_blurAmount = 0.0;
+    m_cinemaBars = false;
+    m_frameStyle = "none";
+    m_zoomLevel = 1.0;
+    m_cameraMotion = "none";
     m_playbackMode = "normal";
     m_freezeStartSec = 0.0;
     m_freezeEndSec = 0.0;
     m_stabilizeVideo = false;
     m_overlayText.clear();
     m_overlayPosition = "bottom";
+    m_overlayStyle = "pill";
+    m_overlaySize = "medium";
     m_subtitlePath.clear();
     m_useHardwareEncode = false;
     m_exportFormat = "mp4";
@@ -4979,6 +5866,7 @@ void Backend::clearAll() {
     emit effectiveDurationChanged();
     emit waveformChanged();
     emit masksChanged();
+    emit effectLayersChanged();
     emit historyChanged();
     emit audioStartChanged();
     emit stateChanged();

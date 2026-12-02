@@ -39,7 +39,18 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("contrast", 0.0);
     s.insert("saturation", 0.0);
     s.insert("warmth", 0.0);
+    s.insert("gamma", 0.0);
+    s.insert("sharpen", 0.0);
     s.insert("vignette", false);
+    s.insert("videoEffect", QString("none"));
+    s.insert("filmGrain", 0.0);
+    s.insert("chromaShift", 0.0);
+    s.insert("bloomAmount", 0.0);
+    s.insert("blurAmount", 0.0);
+    s.insert("cinemaBars", false);
+    s.insert("frameStyle", QString("none"));
+    s.insert("zoomLevel", 1.0);
+    s.insert("cameraMotion", QString("none"));
     s.insert("enhanceVideo", false);
     s.insert("videoFadeIn", false);
     s.insert("videoFadeOut", false);
@@ -48,6 +59,10 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("normalizeLoudness", false);
     s.insert("cleanSpeech", false);
     s.insert("autoDuck", false);
+    s.insert("audioEffect", QString("none"));
+    s.insert("audioPitch", 0);
+    s.insert("audioBass", 0.0);
+    s.insert("audioTreble", 0.0);
     s.insert("removeSilence", false);
     s.insert("freezeStartSec", 0.0);
     s.insert("freezeEndSec", 0.0);
@@ -77,14 +92,39 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
         rot = 0;
     s.insert("rotateDegrees", rot);
 
-    static const QStringList validColors{"none", "warm", "moody", "vivid", "crisp", "bw"};
+    static const QStringList validColors{
+        "none", "warm", "moody", "vivid", "crisp", "bw",
+        "teal_orange", "vintage", "cyberpunk", "noir", "sepia", "pastel", "golden"
+    };
     const QString col = raw.value("colorPreset", "none").toString();
     s.insert("colorPreset", validColors.contains(col) ? col : QString("none"));
     s.insert("brightness", std::clamp(raw.value("brightness", 0.0).toDouble(), -0.5, 0.5));
     s.insert("contrast", std::clamp(raw.value("contrast", 0.0).toDouble(), -0.5, 0.5));
     s.insert("saturation", std::clamp(raw.value("saturation", 0.0).toDouble(), -1.0, 1.0));
     s.insert("warmth", std::clamp(raw.value("warmth", 0.0).toDouble(), -1.0, 1.0));
+    s.insert("gamma", std::clamp(raw.value("gamma", 0.0).toDouble(), -0.5, 0.5));
+    s.insert("sharpen", std::clamp(raw.value("sharpen", 0.0).toDouble(), -1.0, 1.0));
     s.insert("vignette", raw.value("vignette", false).toBool());
+
+    static const QStringList validFx{
+        "none", "vhs", "glitch", "dreamy", "pixel", "sketch", "trails", "mirror", "negative"
+    };
+    const QString fx = raw.value("videoEffect", "none").toString();
+    s.insert("videoEffect", validFx.contains(fx) ? fx : QString("none"));
+    s.insert("filmGrain", std::clamp(raw.value("filmGrain", 0.0).toDouble(), 0.0, 1.0));
+    s.insert("chromaShift", std::clamp(raw.value("chromaShift", 0.0).toDouble(), 0.0, 1.0));
+    s.insert("bloomAmount", std::clamp(raw.value("bloomAmount", 0.0).toDouble(), 0.0, 1.0));
+    s.insert("blurAmount", std::clamp(raw.value("blurAmount", 0.0).toDouble(), 0.0, 1.0));
+    s.insert("cinemaBars", raw.value("cinemaBars", false).toBool());
+
+    static const QStringList validFrames{"none", "thin", "polaroid", "film"};
+    const QString frame = raw.value("frameStyle", "none").toString();
+    s.insert("frameStyle", validFrames.contains(frame) ? frame : QString("none"));
+
+    s.insert("zoomLevel", std::clamp(raw.value("zoomLevel", 1.0).toDouble(), 1.0, 2.0));
+    static const QStringList validMotions{"none", "zoom_in", "zoom_out", "pan_left", "pan_right", "shake", "pulse"};
+    const QString mot = raw.value("cameraMotion", "none").toString();
+    s.insert("cameraMotion", validMotions.contains(mot) ? mot : QString("none"));
 
     s.insert("enhanceVideo", raw.value("enhanceVideo", false).toBool());
     s.insert("videoFadeIn", raw.value("videoFadeIn", false).toBool());
@@ -94,6 +134,17 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     s.insert("normalizeLoudness", raw.value("normalizeLoudness", false).toBool());
     s.insert("cleanSpeech", raw.value("cleanSpeech", false).toBool());
     s.insert("autoDuck", raw.value("autoDuck", false).toBool());
+
+    static const QStringList validAudioFx{
+        "none", "reverb", "hall", "slowed_reverb", "lofi",
+        "telephone", "bass_boost", "wide", "underwater", "robot"
+    };
+    const QString afx = raw.value("audioEffect", "none").toString();
+    s.insert("audioEffect", validAudioFx.contains(afx) ? afx : QString("none"));
+    s.insert("audioPitch", std::clamp(raw.value("audioPitch", 0).toInt(), -6, 6));
+    s.insert("audioBass", std::clamp(raw.value("audioBass", 0.0).toDouble(), -10.0, 10.0));
+    s.insert("audioTreble", std::clamp(raw.value("audioTreble", 0.0).toDouble(), -10.0, 10.0));
+
     s.insert("removeSilence", raw.value("removeSilence", false).toBool());
     s.insert("freezeStartSec", std::clamp(raw.value("freezeStartSec", 0.0).toDouble(), 0.0, 3.0));
     s.insert("freezeEndSec", std::clamp(raw.value("freezeEndSec", 0.0).toDouble(), 0.0, 3.0));
@@ -125,11 +176,40 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
     else if (col == "vivid") parts << tr("Vivid");
     else if (col == "crisp") parts << tr("Crisp");
     else if (col == "bw") parts << tr("B&W");
+    else if (col == "teal_orange") parts << tr("Teal & Orange");
+    else if (col == "vintage") parts << tr("Vintage");
+    else if (col == "cyberpunk") parts << tr("Cyberpunk");
+    else if (col == "noir") parts << tr("Noir");
+    else if (col == "sepia") parts << tr("Sepia");
+    else if (col == "pastel") parts << tr("Pastel");
+    else if (col == "golden") parts << tr("Golden Hour");
+
+    const QString fx = s.value("videoEffect", "none").toString();
+    if (fx == "vhs") parts << "VHS";
+    else if (fx == "glitch") parts << tr("Glitch");
+    else if (fx == "dreamy") parts << tr("Dreamy");
+    else if (fx == "pixel") parts << tr("Pixel");
+    else if (fx == "sketch") parts << tr("Sketch");
+    else if (fx == "trails") parts << tr("Trails");
+    else if (fx == "mirror") parts << tr("Mirror");
+    else if (fx == "negative") parts << tr("Invert");
+
+    if (s.value("cinemaBars").toBool())
+        parts << tr("2.35:1 Bars");
+    if (s.value("filmGrain", 0.0).toDouble() > 0.01)
+        parts << tr("Grain");
+    if (s.value("bloomAmount", 0.0).toDouble() > 0.01)
+        parts << tr("Bloom");
+    if (s.value("chromaShift", 0.0).toDouble() > 0.01)
+        parts << tr("RGB Shift");
+    if (s.value("cameraMotion", "none").toString() != "none")
+        parts << tr("Motion");
 
     if (std::abs(s.value("brightness", 0.0).toDouble()) > 0.005 ||
         std::abs(s.value("contrast", 0.0).toDouble()) > 0.005 ||
         std::abs(s.value("saturation", 0.0).toDouble()) > 0.005 ||
-        std::abs(s.value("warmth", 0.0).toDouble()) > 0.005) {
+        std::abs(s.value("warmth", 0.0).toDouble()) > 0.005 ||
+        std::abs(s.value("gamma", 0.0).toDouble()) > 0.005) {
         parts << tr("Color");
     }
 
@@ -151,6 +231,18 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
         parts << tr("Clean Speech");
     if (s.value("autoDuck").toBool())
         parts << tr("Auto-Duck");
+
+    const QString afx = s.value("audioEffect", "none").toString();
+    if (afx == "reverb") parts << tr("Reverb");
+    else if (afx == "hall") parts << tr("Hall");
+    else if (afx == "slowed_reverb") parts << tr("Slowed+Reverb");
+    else if (afx == "lofi") parts << tr("Lo-Fi");
+    else if (afx == "telephone") parts << tr("Phone");
+    else if (afx == "bass_boost") parts << tr("Bass Boost");
+    else if (afx == "wide") parts << tr("Wide");
+    else if (afx == "underwater") parts << tr("Underwater");
+    else if (afx == "robot") parts << tr("Flanger");
+
     if (s.value("removeSilence").toBool())
         parts << tr("Jump-Cut");
     if (s.value("freezeStartSec").toDouble() > 0.01 || s.value("freezeEndSec").toDouble() > 0.01)
@@ -212,6 +304,31 @@ QVariantList EditRecipes::builtInRecipes() const {
         {"fadeOut", true}
     }));
 
+    list.append(makeBuiltIn("builtin-cinematic", tr("Cinematic 2.35:1"), {
+        {"colorPreset", QString("teal_orange")},
+        {"cinemaBars", true},
+        {"filmGrain", 0.25},
+        {"vignette", true},
+        {"videoFadeIn", true},
+        {"videoFadeOut", true}
+    }));
+
+    list.append(makeBuiltIn("builtin-vhs", tr("VHS Retro Aesthetic"), {
+        {"colorPreset", QString("vintage")},
+        {"videoEffect", QString("vhs")},
+        {"filmGrain", 0.35},
+        {"audioEffect", QString("lofi")}
+    }));
+
+    list.append(makeBuiltIn("builtin-slowed-reverb", tr("Slowed + Reverb Vibe"), {
+        {"playbackSpeed", 0.85},
+        {"smoothSlowMo", QString("blend")},
+        {"colorPreset", QString("moody")},
+        {"bloomAmount", 0.4},
+        {"vignette", true},
+        {"audioEffect", QString("slowed_reverb")}
+    }));
+
     return list;
 }
 
@@ -245,7 +362,18 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("contrast", backend->colorContrast());
     settings.insert("saturation", backend->colorSaturation());
     settings.insert("warmth", backend->colorWarmth());
+    settings.insert("gamma", backend->colorGamma());
+    settings.insert("sharpen", backend->sharpenAmount());
     settings.insert("vignette", backend->vignette());
+    settings.insert("videoEffect", backend->videoEffect());
+    settings.insert("filmGrain", backend->filmGrain());
+    settings.insert("chromaShift", backend->chromaShift());
+    settings.insert("bloomAmount", backend->bloomAmount());
+    settings.insert("blurAmount", backend->blurAmount());
+    settings.insert("cinemaBars", backend->cinemaBars());
+    settings.insert("frameStyle", backend->frameStyle());
+    settings.insert("zoomLevel", backend->zoomLevel());
+    settings.insert("cameraMotion", backend->cameraMotion());
     settings.insert("enhanceVideo", backend->enhanceVideo());
     settings.insert("videoFadeIn", backend->videoFadeIn());
     settings.insert("videoFadeOut", backend->videoFadeOut());
@@ -254,6 +382,10 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("normalizeLoudness", backend->normalizeLoudness());
     settings.insert("cleanSpeech", backend->cleanSpeech());
     settings.insert("autoDuck", backend->autoDuck());
+    settings.insert("audioEffect", backend->audioEffect());
+    settings.insert("audioPitch", backend->audioPitch());
+    settings.insert("audioBass", backend->audioBass());
+    settings.insert("audioTreble", backend->audioTreble());
     settings.insert("removeSilence", backend->removeSilence());
     settings.insert("freezeStartSec", backend->freezeStartSec());
     settings.insert("freezeEndSec", backend->freezeEndSec());
@@ -295,7 +427,6 @@ QString EditRecipes::findRecipeId(const QString &nameOrId) const {
     if (needle.isEmpty())
         return {};
 
-    // Check user recipes first so a user recipe can override a built-in name if desired.
     for (const QVariant &v : m_userRecipes) {
         const QVariantMap item = v.toMap();
         if (item.value("id").toString() == needle ||
@@ -313,7 +444,6 @@ QString EditRecipes::findRecipeId(const QString &nameOrId) const {
         }
     }
 
-    // Also match English canonical starter names even when running under another locale.
     const QString lower = needle.toLower();
     if (lower == "clean reel (9:16)" || lower == "clean-reel")
         return "builtin-clean-reel";
@@ -321,6 +451,12 @@ QString EditRecipes::findRecipeId(const QString &nameOrId) const {
         return "builtin-moody-slowmo";
     if (lower == "crisp 1080p polish" || lower == "crisp-1080p")
         return "builtin-crisp-1080p";
+    if (lower == "cinematic 2.35:1" || lower == "cinematic")
+        return "builtin-cinematic";
+    if (lower == "vhs retro aesthetic" || lower == "vhs")
+        return "builtin-vhs";
+    if (lower == "slowed + reverb vibe" || lower == "slowed-reverb")
+        return "builtin-slowed-reverb";
     return {};
 }
 
@@ -363,7 +499,18 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     backend->setColorContrast(foundSettings.value("contrast").toDouble());
     backend->setColorSaturation(foundSettings.value("saturation").toDouble());
     backend->setColorWarmth(foundSettings.value("warmth").toDouble());
+    backend->setColorGamma(foundSettings.value("gamma").toDouble());
+    backend->setSharpenAmount(foundSettings.value("sharpen").toDouble());
     backend->setVignette(foundSettings.value("vignette").toBool());
+    backend->setVideoEffect(foundSettings.value("videoEffect").toString());
+    backend->setFilmGrain(foundSettings.value("filmGrain").toDouble());
+    backend->setChromaShift(foundSettings.value("chromaShift").toDouble());
+    backend->setBloomAmount(foundSettings.value("bloomAmount").toDouble());
+    backend->setBlurAmount(foundSettings.value("blurAmount").toDouble());
+    backend->setCinemaBars(foundSettings.value("cinemaBars").toBool());
+    backend->setFrameStyle(foundSettings.value("frameStyle").toString());
+    backend->setZoomLevel(foundSettings.value("zoomLevel").toDouble());
+    backend->setCameraMotion(foundSettings.value("cameraMotion").toString());
     backend->setEnhanceVideo(foundSettings.value("enhanceVideo").toBool());
     backend->setVideoFadeIn(foundSettings.value("videoFadeIn").toBool());
     backend->setVideoFadeOut(foundSettings.value("videoFadeOut").toBool());
@@ -372,6 +519,10 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     backend->setNormalizeLoudness(foundSettings.value("normalizeLoudness").toBool());
     backend->setCleanSpeech(foundSettings.value("cleanSpeech").toBool());
     backend->setAutoDuck(foundSettings.value("autoDuck").toBool());
+    backend->setAudioEffect(foundSettings.value("audioEffect").toString());
+    backend->setAudioPitch(foundSettings.value("audioPitch").toInt());
+    backend->setAudioBass(foundSettings.value("audioBass").toDouble());
+    backend->setAudioTreble(foundSettings.value("audioTreble").toDouble());
     backend->setRemoveSilence(foundSettings.value("removeSilence").toBool());
     backend->setFreezeStartSec(foundSettings.value("freezeStartSec").toDouble());
     backend->setFreezeEndSec(foundSettings.value("freezeEndSec").toDouble());

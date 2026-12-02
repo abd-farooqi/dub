@@ -1,5 +1,5 @@
 pkgname=dub
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc='Creator & power-user quick video editor and audio swapper with live preview, auto-ducking, jump-cut, multi-format export, and recipes'
 arch=('x86_64' 'aarch64')
