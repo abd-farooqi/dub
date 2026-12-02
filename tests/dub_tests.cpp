@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "backend.h"
+#include "cli.h"
 #include "filepicker.h"
 #include "library.h"
 #include "recipes.h"
@@ -942,6 +943,522 @@ private slots:
         QCOMPARE(translator.language(), QString("da"));
         QCOMPARE(translator.translate("Main", "Swap Audio"), QString("Udskift lyd"));
         QVERIFY(translator.translate("Main", "Missing").isNull());
+    }
+
+    // --- v0.5.0 Tests ---
+
+    void progressParserEtaAndAsyncCancel() {
+        qint64 us = -1;
+        bool ended = false;
+        QVERIFY(Backend::parseFfmpegProgressLine("out_time_us=2500000\n", &us, &ended));
+        QCOMPARE(us, 2500000LL);
+        QVERIFY(!ended);
+        QVERIFY(std::abs(Backend::computeProgress(us, 10.0) - 0.25) < 0.001);
+
+        QVERIFY(Backend::parseFfmpegProgressLine("out_time=00:00:05.000000", &us, &ended));
+        QCOMPARE(us, 5000000LL);
+
+        QVERIFY(Backend::parseFfmpegProgressLine("progress=end", &us, &ended));
+        QVERIFY(ended);
+
+        QCOMPARE(Backend::formatEta(0.5, 4.0), QString("~4s"));
+        QCOMPARE(Backend::formatEta(0.1, 10.0), QString("~1m 30s"));
+        QCOMPARE(Backend::formatEta(0.01, 0.2), QString());
+
+        // Verify -progress pipe:1 -nostats are emitted in export and preview args.
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.tempOutputPath = "/tmp/.out.mp4";
+        opts.videoDuration = 5.0;
+        opts.flipHorizontal = true;
+        const QStringList expArgs = Backend::buildFfmpegArgs(opts);
+        QVERIFY(expArgs.contains("-progress"));
+        QVERIFY(expArgs.contains("pipe:1"));
+        QVERIFY(expArgs.contains("-nostats"));
+        const QStringList prevArgs = Backend::buildPreviewRenderArgs(opts);
+        QVERIFY(prevArgs.contains("-progress"));
+        QVERIFY(prevArgs.contains("pipe:1"));
+
+        // Verify async export + cancelExport cleans up state & temp files.
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("long.mp4");
+        QProcess p;
+        p.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=4",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", vid});
+        QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        backend.setEnhanceVideo(true);
+        backend.setPlaybackSpeed(0.5);
+        backend.setSmoothSlowMo("optical"); // CPU-heavy so it stays running while we cancel
+        QVERIFY(backend.canExport());
+
+        backend.exportDefault();
+        QVERIFY(backend.exporting());
+        QTest::qWait(80);
+        backend.cancelExport();
+        QVERIFY(!backend.exporting());
+        QCOMPARE(backend.exportProgress(), 0.0);
+        QVERIFY(backend.statusText().contains("cancelled", Qt::CaseInsensitive));
+        // Ensure no stray .dub-* temp files remain in dir.
+        const QStringList stray = QDir(dir.path()).entryList({".dub-*"}, QDir::Files | QDir::Hidden);
+        QCOMPARE(stray.size(), 0);
+    }
+
+    void autoDuckAndCleanSpeechFilterGraphsAndEndToEnd() {
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.audioPath = "/tmp/music.m4a";
+        opts.tempOutputPath = "/tmp/.out.mp4";
+        opts.videoDuration = 6.0;
+        opts.videoHasAudio = true;
+        opts.originalVolume = 0.85;
+        opts.newAudioVolume = 0.7;
+        opts.cleanSpeech = true;
+        opts.autoDuck = true;
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        const int fcIdx = args.indexOf("-filter_complex");
+        QVERIFY(fcIdx >= 0 && fcIdx + 1 < args.size());
+        const QString fc = args.at(fcIdx + 1);
+        QVERIFY(fc.contains("highpass=f=80,afftdn,speechnorm"));
+        QVERIFY(fc.contains("sidechaincompress="));
+        QVERIFY(fc.contains("amix=inputs=2:duration=first:dropout_transition=0:normalize=0"));
+
+        // Video-only cleanSpeech graph
+        ExportOptions voOpts;
+        voOpts.videoPath = "/tmp/v.mp4";
+        voOpts.tempOutputPath = "/tmp/.out.mp4";
+        voOpts.videoDuration = 5.0;
+        voOpts.videoHasAudio = true;
+        voOpts.cleanSpeech = true;
+        const QStringList voArgs = Backend::buildFfmpegArgs(voOpts);
+        const int afIdx = voArgs.indexOf("-af");
+        QVERIFY(afIdx >= 0 && afIdx + 1 < voArgs.size());
+        QVERIFY(voArgs.at(afIdx + 1).contains("highpass=f=80,afftdn,speechnorm"));
+
+        // End-to-end FFmpeg execution with both cleanSpeech and autoDuck
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("speech.mp4");
+        const QString bgm = dir.filePath("bgm.m4a");
+        QProcess p1, p2;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=navy:s=320x240:d=2",
+                          "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        p2.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=3",
+                          "-c:a", "aac", bgm});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+        QVERIFY(p2.waitForFinished(15000) && p2.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        QVERIFY(backend.setAudioPath(bgm));
+        backend.setCleanSpeech(true);
+        backend.setAutoDuck(true);
+        QVERIFY(backend.originalVolume() >= 0.8);
+
+        QString err;
+        const QString out = dir.filePath("ducked.mp4");
+        QVERIFY2(backend.exportToSync(out, &err), qPrintable(err));
+        const MediaProbe pr = Backend::probeFile(ffprobe, out);
+        QVERIFY(pr.ok && pr.hasVideo && pr.hasAudio);
+    }
+
+    void silenceDetectionParsingJumpCutAndAutoInvalidation() {
+        const QString sampleLog =
+            "[silencedetect @ 0x1] silence_start: 1.000\n"
+            "[silencedetect @ 0x1] silence_end: 2.500 | silence_duration: 1.500\n"
+            "[silencedetect @ 0x1] silence_start: 4.000\n"
+            "[silencedetect @ 0x1] silence_end: 5.200 | silence_duration: 1.200\n";
+        int pauses = 0;
+        const QList<TimeRange> kept = Backend::parseSilenceDetectOutput(sampleLog, 6.0, 0.08, 0.15, &pauses);
+        QCOMPARE(pauses, 2);
+        QCOMPARE(kept.size(), 3);
+        QVERIFY(kept.at(0).end < 1.2);
+        QVERIFY(kept.at(1).start > 2.3 && kept.at(1).end < 4.2);
+        QVERIFY(kept.at(2).start > 5.0);
+
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        // Synthesize 3.5s clip: 1s tone + 1.5s silence + 1s tone
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("paused.mp4");
+        QProcess p;
+        p.start(ffmpeg, {"-v", "error", "-y",
+                         "-f", "lavfi", "-i", "testsrc2=s=320x240:d=3.5",
+                         "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+                         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=1.5",
+                         "-f", "lavfi", "-i", "sine=frequency=520:duration=1.0",
+                         "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1[aout]",
+                         "-map", "0:v", "-map", "[aout]",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vid});
+        QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        QString err;
+        QVERIFY2(backend.detectSilenceSync(&err), qPrintable(err));
+        QVERIFY(backend.silenceAnalyzed());
+        QVERIFY(backend.silencePauseCount() >= 1);
+        QVERIFY(backend.silenceSavedSec() >= 0.8);
+
+        backend.setRemoveSilence(true);
+        QVERIFY(backend.effectiveDuration() < 2.7);
+
+        const QString out = dir.filePath("jumpcut.mp4");
+        QVERIFY2(backend.exportToSync(out, &err), qPrintable(err));
+        const MediaProbe pr = Backend::probeFile(ffprobe, out);
+        QVERIFY(pr.ok && pr.hasVideo && pr.hasAudio);
+        QVERIFY2(pr.duration >= 1.6 && pr.duration <= 2.7,
+                 qPrintable(QString("Expected jump-cut duration ~2.1s, got %1").arg(pr.duration)));
+
+        // Auto-invalidation when trim changes
+        backend.setVideoTrim(0.2, 3.0);
+        QVERIFY(!backend.silenceAnalyzed());
+        QCOMPARE(backend.silencePauseCount(), 0);
+    }
+
+    void multiFormatExportsTargetMbGifAudioOnlyAndFramePng() {
+        int aKbps = 0;
+        const int vKbps = Backend::computeTargetVideoBitrateKbps(10, 60.0, true, &aKbps);
+        QVERIFY(vKbps > 1000 && vKbps < 1500);
+        QCOMPARE(aKbps, 128);
+
+        QCOMPARE(Backend::defaultOutputPath("/tmp/clip.mp4", false, "gif"), QString("/tmp/clip.gif"));
+        QCOMPARE(Backend::defaultOutputPath("/tmp/clip.mp4", false, "audio"), QString("/tmp/clip_audio.m4a"));
+        QCOMPARE(Backend::defaultOutputPath("/tmp/clip.mp4", false, "target10"), QString("/tmp/clip_10mb.mp4"));
+
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("sample.mp4");
+        QProcess p;
+        p.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=1.5",
+                         "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        backend.setColorPreset("vivid");
+        QString err;
+
+        // 1. Target Size 10 MB (2-pass libx264)
+        backend.setExportFormat("target10");
+        const QString outMb = dir.filePath("sample_10mb.mp4");
+        QVERIFY2(backend.exportToSync(outMb, &err), qPrintable(err));
+        const MediaProbe prMb = Backend::probeFile(ffprobe, outMb);
+        QVERIFY(prMb.ok && prMb.hasVideo && prMb.hasAudio);
+        QVERIFY(QFileInfo(outMb).size() < 10LL * 1024 * 1024);
+
+        // 2. GIF export (capped at 480px width)
+        backend.setExportFormat("gif");
+        const QString outGif = dir.filePath("sample.gif");
+        QVERIFY2(backend.exportToSync(outGif, &err), qPrintable(err));
+        const MediaProbe prGif = Backend::probeFile(ffprobe, outGif);
+        QVERIFY(prGif.ok && prGif.hasVideo && !prGif.hasAudio);
+        QVERIFY(prGif.width <= 480);
+
+        // 3. Audio-only export (.m4a)
+        backend.setExportFormat("audio");
+        backend.setCleanSpeech(true);
+        const QString outAud = dir.filePath("sample_audio.m4a");
+        QVERIFY2(backend.exportToSync(outAud, &err), qPrintable(err));
+        const MediaProbe prAud = Backend::probeFile(ffprobe, outAud);
+        QVERIFY(prAud.ok && !prAud.hasVideo && prAud.hasAudio);
+
+        // 4. Save Current Frame as PNG with active visual edits
+        backend.setExportFormat("mp4");
+        backend.setFlipHorizontal(true);
+        backend.setOverlayText("Snapshot");
+        const QString outPng = dir.filePath("sample_frame.png");
+        QVERIFY(backend.saveCurrentFrame(0.5, outPng));
+        QVERIFY(QFileInfo::exists(outPng));
+        QImage img(outPng);
+        QVERIFY(!img.isNull());
+        QCOMPARE(img.width(), 640);
+        QCOMPARE(img.height(), 360);
+    }
+
+    void customColorSlidersLutAndBackwardsCompatibleRecipes() {
+        QTemporaryDir dir;
+        // Write a minimal valid 2x2x2 identity .cube 3D LUT
+        const QString lutFile = dir.filePath("identity.cube");
+        write(lutFile,
+              "TITLE \"Identity\"\n"
+              "LUT_3D_SIZE 2\n"
+              "0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n"
+              "0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n");
+
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.tempOutputPath = "/tmp/.out.mp4";
+        opts.videoDuration = 2.0;
+        opts.colorPreset = "warm";
+        opts.colorBrightness = 0.12;
+        opts.colorContrast = 0.20;
+        opts.colorSaturation = -0.30;
+        opts.colorWarmth = 0.50;
+        opts.lutPath = lutFile;
+
+        const QString vf = Backend::buildVideoFilterChain(opts);
+        QVERIFY(vf.contains("eq=brightness=0.120:contrast=1.200:saturation=0.700"));
+        QVERIFY(vf.contains("colorbalance=rs=0.090:gs=0.020:bs=-0.090:rm=0.070:bm=-0.070"));
+        QVERIFY(vf.contains("lut3d=file="));
+
+        // Backwards compatibility: load a legacy v0.4 recipes.json lacking v0.5 keys
+        const QString legacyPath = dir.filePath("legacy_recipes.json");
+        write(legacyPath, R"({
+            "version": 1,
+            "recipes": [{
+                "id": "user-legacy1",
+                "name": "Old v0.4 Look",
+                "settings": {
+                    "playbackSpeed": 0.75,
+                    "colorPreset": "moody",
+                    "vignette": true
+                }
+            }]
+        })");
+        EditRecipes legacy(legacyPath);
+        Backend bLegacy;
+        QVERIFY(legacy.applyByName("Old v0.4 Look", &bLegacy));
+        QCOMPARE(bLegacy.playbackSpeed(), 0.75);
+        QCOMPARE(bLegacy.colorPreset(), QString("moody"));
+        QVERIFY(bLegacy.vignette());
+        QCOMPARE(bLegacy.colorBrightness(), 0.0);
+        QCOMPARE(bLegacy.colorWarmth(), 0.0);
+        QVERIFY(!bLegacy.cleanSpeech());
+        QVERIFY(!bLegacy.autoDuck());
+        QVERIFY(!bLegacy.removeSilence());
+
+        // Save and reload v0.5 recipe with all new fields
+        bLegacy.setColorBrightness(0.15);
+        bLegacy.setColorContrast(-0.10);
+        bLegacy.setColorSaturation(0.40);
+        bLegacy.setColorWarmth(-0.25);
+        bLegacy.setCleanSpeech(true);
+        bLegacy.setAutoDuck(true);
+        bLegacy.setRemoveSilence(true);
+        bLegacy.setLutPath(lutFile);
+        QVERIFY(bLegacy.hasHeavyEffects());
+
+        const QString savedId = legacy.saveFromBackend("Creator Talk v0.5", &bLegacy);
+        QVERIFY(!savedId.isEmpty());
+
+        EditRecipes reloaded(legacyPath);
+        Backend bFresh;
+        QVERIFY(reloaded.applyByName("Creator Talk v0.5", &bFresh));
+        QVERIFY(std::abs(bFresh.colorBrightness() - 0.15) < 0.01);
+        QVERIFY(std::abs(bFresh.colorContrast() + 0.10) < 0.01);
+        QVERIFY(std::abs(bFresh.colorSaturation() - 0.40) < 0.01);
+        QVERIFY(std::abs(bFresh.colorWarmth() + 0.25) < 0.01);
+        QVERIFY(bFresh.cleanSpeech());
+        QVERIFY(bFresh.autoDuck());
+        QVERIFY(bFresh.removeSilence());
+
+        // End-to-end FFmpeg render with custom color sliders + .cube LUT
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (!ffmpeg.isEmpty() && !ffprobe.isEmpty()) {
+            const QString vid = dir.filePath("color.mp4");
+            QProcess p;
+            p.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=1",
+                             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", vid});
+            QVERIFY(p.waitForFinished(15000) && p.exitCode() == 0);
+
+            Backend bLut(nullptr, dir.path());
+            QVERIFY(bLut.setVideoPath(vid));
+            bLut.setColorBrightness(0.1);
+            bLut.setColorWarmth(0.3);
+            bLut.setLutPath(lutFile);
+            QString err;
+            const QString out = dir.filePath("lut_out.mp4");
+            QVERIFY2(bLut.exportToSync(out, &err), qPrintable(err));
+            QVERIFY(Backend::probeFile(ffprobe, out).ok);
+        }
+    }
+
+    void globalUndoRedoHistoryAcrossAllEdits() {
+        Backend backend;
+        QVERIFY(!backend.canUndo());
+        QVERIFY(!backend.canRedo());
+
+        backend.setColorPreset("moody");
+        backend.setFlipHorizontal(true);
+        backend.setCleanSpeech(true);
+        backend.setOverlayText("Hello");
+        QVERIFY(backend.canUndo());
+
+        backend.undo();
+        QCOMPARE(backend.overlayText(), QString());
+        QVERIFY(backend.cleanSpeech());
+        QVERIFY(backend.canRedo());
+
+        backend.undo();
+        QVERIFY(!backend.cleanSpeech());
+        QVERIFY(backend.flipHorizontal());
+
+        backend.redo();
+        QVERIFY(backend.cleanSpeech());
+
+        // Recipe apply is grouped as a single undoable step
+        EditRecipes recipes;
+        QVERIFY(recipes.applyByName("Moody Slow-Mo", &backend));
+        QCOMPARE(backend.playbackSpeed(), 0.5);
+        QVERIFY(backend.vignette());
+
+        backend.undo();
+        QCOMPARE(backend.playbackSpeed(), 1.0);
+        QVERIFY(!backend.vignette());
+    }
+
+    void multiClipConcatAndCrossfadeEndToEnd() {
+        ExportOptions cutOpts;
+        cutOpts.videoPath = "/tmp/c1.mp4";
+        cutOpts.clipPaths = {"/tmp/c1.mp4", "/tmp/c2.mp4"};
+        cutOpts.clipDurations = {2.0, 2.0};
+        cutOpts.clipHasAudio = {true, true};
+        cutOpts.videoWidth = 320;
+        cutOpts.videoHeight = 240;
+        cutOpts.videoDuration = 4.0;
+        cutOpts.videoHasAudio = true;
+        cutOpts.clipTransition = "cut";
+        cutOpts.tempOutputPath = "/tmp/.joined.mp4";
+
+        const QStringList cutArgs = Backend::buildFfmpegArgs(cutOpts);
+        QCOMPARE(cutArgs.count("-i"), 2);
+        QVERIFY(cutArgs.join(' ').contains("concat=n=2:v=1:a=0[vjoined]"));
+
+        cutOpts.clipTransition = "crossfade";
+        const QStringList xfadeArgs = Backend::buildFfmpegArgs(cutOpts);
+        QVERIFY(xfadeArgs.join(' ').contains("xfade=transition=fade:"));
+        QVERIFY(xfadeArgs.join(' ').contains("acrossfade="));
+
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString c1 = dir.filePath("clip1.mp4");
+        const QString c2 = dir.filePath("clip2.mp4");
+        QProcess p1, p2;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1.5",
+                          "-f", "lavfi", "-i", "sine=frequency=330:duration=1.5",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", c1});
+        p2.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=green:s=320x240:d=1.5",
+                          "-f", "lavfi", "-i", "sine=frequency=660:duration=1.5",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", c2});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+        QVERIFY(p2.waitForFinished(15000) && p2.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(c1));
+        QCOMPARE(backend.clipCount(), 1);
+        QVERIFY(backend.addClip(c2));
+        QCOMPARE(backend.clipCount(), 2);
+        QVERIFY(backend.canExport());
+        QVERIFY(!backend.losslessVideo());
+
+        // Move & verify reorder
+        backend.moveClip(1, 0);
+        QCOMPARE(backend.videoPath(), QFileInfo(c2).absoluteFilePath());
+        backend.moveClip(0, 1);
+        QCOMPARE(backend.videoPath(), QFileInfo(c1).absoluteFilePath());
+
+        // Cut join export (~3.0s)
+        QString err;
+        const QString outCut = dir.filePath("joined_cut.mp4");
+        QVERIFY2(backend.exportToSync(outCut, &err), qPrintable(err));
+        const MediaProbe prCut = Backend::probeFile(ffprobe, outCut);
+        QVERIFY(prCut.ok && prCut.hasVideo && prCut.hasAudio);
+        QVERIFY2(prCut.duration >= 2.6 && prCut.duration <= 3.4,
+                 qPrintable(QString("Expected ~3.0s cut join, got %1").arg(prCut.duration)));
+
+        // Crossfade join export (~2.5s)
+        backend.setClipTransition("crossfade");
+        const QString outXf = dir.filePath("joined_xfade.mp4");
+        QVERIFY2(backend.exportToSync(outXf, &err), qPrintable(err));
+        const MediaProbe prXf = Backend::probeFile(ffprobe, outXf);
+        QVERIFY(prXf.ok && prXf.hasVideo && prXf.hasAudio);
+        QVERIFY2(prXf.duration >= 2.1 && prXf.duration <= 2.9,
+                 qPrintable(QString("Expected ~2.5s xfade join, got %1").arg(prXf.duration)));
+
+        // Remove second clip restores single-clip lossless workflow
+        backend.removeClip(1);
+        QCOMPARE(backend.clipCount(), 1);
+        QVERIFY(backend.losslessVideo());
+    }
+
+    void cliRecipeBatchAndSkillInstallAndWhisperArgs() {
+        // 1. Test bundled skill install
+        QTemporaryDir dir;
+        QString installedPath;
+        QString err;
+        QVERIFY2(DubCli::installBundledSkill(dir.path(), &installedPath, &err), qPrintable(err));
+        QVERIFY(QFileInfo::exists(installedPath));
+        QFile skillFile(installedPath);
+        QVERIFY(skillFile.open(QIODevice::ReadOnly));
+        const QString skillText = QString::fromUtf8(skillFile.readAll());
+        QVERIFY(skillText.contains("name: dub"));
+        QVERIFY(skillText.contains("dub batch"));
+
+        // Also test via DubCli::run("skill", "install")
+        const QString cliSkillDir = dir.filePath("cli_skills");
+        QCOMPARE(DubCli::run({"dub", "skill", "install", "--dir", cliSkillDir, "--json"}), 0);
+        QVERIFY(QFileInfo::exists(cliSkillDir + "/dub/SKILL.md"));
+
+        // 2. Test whisper args builder
+        const QStringList wCli = Backend::buildWhisperArgs("whisper-cli", "/tmp/s.wav", "/tmp/out", "/tmp/m.bin");
+        QVERIFY(wCli.contains("-osrt") && wCli.contains("-m") && wCli.contains("/tmp/m.bin"));
+        const QStringList wPy = Backend::buildWhisperArgs("whisper", "/tmp/s.wav", "/tmp/out");
+        QVERIFY(wPy.contains("--output_format") && wPy.contains("srt"));
+
+        // 3. Test --recipe CLI and dub batch end-to-end
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        const QString v1 = dir.filePath("a.mp4");
+        const QString v2 = dir.filePath("b.mp4");
+        QProcess p1, p2;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=1",
+                          "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", v1});
+        p2.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1",
+                          "-f", "lavfi", "-i", "sine=frequency=520:duration=1",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", v2});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+        QVERIFY(p2.waitForFinished(15000) && p2.exitCode() == 0);
+
+        const QString outOne = dir.filePath("recipe_out.mp4");
+        QCOMPARE(DubCli::run({"dub", "edit", v1, "--recipe", "Clean Reel (9:16)", "-o", outOne, "--json"}), 0);
+        const MediaProbe prOne = Backend::probeFile(ffprobe, outOne);
+        QVERIFY(prOne.ok && prOne.hasVideo && prOne.height > prOne.width);
+
+        const QString batchDir = dir.filePath("batch_out");
+        QCOMPARE(DubCli::run({"dub", "batch", v1, v2, "--recipe", "Crisp 1080p Polish", "--out-dir", batchDir, "--json"}), 0);
+        QVERIFY(QFileInfo::exists(batchDir + "/a_edited.mp4"));
+        QVERIFY(QFileInfo::exists(batchDir + "/b_edited.mp4"));
     }
 
 private:

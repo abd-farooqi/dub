@@ -6,6 +6,7 @@ TEMPLATE = app
 
 HEADERS += \
     src/backend.h \
+    src/cli.h \
     src/filepicker.h \
     src/library.h \
     src/portalfilepicker.h \
@@ -16,6 +17,7 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/backend.cpp \
+    src/cli.cpp \
     src/library.cpp \
     src/portalfilepicker.cpp \
     src/recipes.cpp \

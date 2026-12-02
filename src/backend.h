@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QObject>
 #include <QProcess>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QVariantList>
@@ -34,8 +36,81 @@ struct MaskBox {
     double end = 0.0;
 };
 
+struct TimeRange {
+    double start = 0.0;
+    double end = 0.0;
+};
+
+struct ClipItem {
+    QString path;
+    double duration = 0.0;
+    int width = 0;
+    int height = 0;
+    bool hasAudio = false;
+};
+
+struct EditSnapshot {
+    QList<MaskBox> masks;
+    double videoTrimStart = 0.0;
+    double videoTrimEnd = 0.0;
+
+    double playbackSpeed = 1.0;
+    QString smoothSlowMo = "off";
+    bool speedRampEnabled = false;
+    double rampStart = 0.0;
+    double rampEnd = 0.0;
+    double rampSpeed = 0.5;
+
+    QString aspectRatio = "original";
+    QString reframeMode = "crop";
+    double reframeOffset = 0.0;
+
+    bool flipHorizontal = false;
+    int rotateDegrees = 0;
+
+    bool videoFadeIn = false;
+    bool videoFadeOut = false;
+
+    QString colorPreset = "none";
+    double colorBrightness = 0.0;
+    double colorContrast = 0.0;
+    double colorSaturation = 0.0;
+    double colorWarmth = 0.0;
+    QString lutPath;
+    bool vignette = false;
+
+    QString playbackMode = "normal";
+    double freezeStartSec = 0.0;
+    double freezeEndSec = 0.0;
+    bool stabilizeVideo = false;
+    bool enhanceVideo = false;
+
+    QString overlayText;
+    QString overlayPosition = "bottom";
+    QString subtitlePath;
+
+    double originalVolume = 0.0;
+    double newAudioVolume = 1.0;
+    bool fadeIn = false;
+    bool fadeOut = false;
+    bool normalizeLoudness = false;
+    bool isolateVocals = false;
+    bool cleanSpeech = false;
+    bool autoDuck = false;
+    bool removeSilence = false;
+
+    bool useHardwareEncode = false;
+    QString exportFormat = "mp4";
+    int targetSizeMb = 0;
+};
+
 struct ExportOptions {
     QString videoPath;
+    QStringList clipPaths;
+    QList<double> clipDurations;
+    QList<bool> clipHasAudio;
+    QString clipTransition = "cut"; // "cut", "crossfade"
+
     QString audioPath;
     QString tempOutputPath;
     QString isolatedVocalsPath;
@@ -52,6 +127,10 @@ struct ExportOptions {
     bool fadeIn = false;
     bool fadeOut = false;
     bool normalizeLoudness = false;
+    bool cleanSpeech = false;
+    bool autoDuck = false;
+    bool removeSilence = false;
+    QList<TimeRange> keptSegments;
     bool enhanceVideo = false;
     QList<MaskBox> masks;
 
@@ -76,8 +155,13 @@ struct ExportOptions {
     bool videoFadeIn = false;
     bool videoFadeOut = false;
 
-    // 5. Color / mood preset + vignette
+    // 5. Color / mood preset + custom sliders + 3D LUT + vignette
     QString colorPreset = "none";     // "none", "warm", "moody", "vivid", "crisp", "bw"
+    double colorBrightness = 0.0;     // -0.5..0.5
+    double colorContrast = 0.0;       // -0.5..0.5
+    double colorSaturation = 0.0;     // -1.0..1.0
+    double colorWarmth = 0.0;         // -1.0..1.0
+    QString lutPath;
     bool vignette = false;
 
     // 6. Reverse / boomerang
@@ -95,10 +179,16 @@ struct ExportOptions {
     QString overlayPosition = "bottom"; // "top", "center", "bottom"
     QString subtitlePath;
 
-    // 10. Hardware-accelerated encode
+    // 10. Hardware-accelerated encode & export format / 2-pass target MB
     bool useHardwareEncode = false;
     QString hwEncoder;                // "h264_vaapi", "h264_nvenc", "h264_qsv"
     QString vaapiDevice;              // e.g. "/dev/dri/renderD128"
+    QString exportFormat = "mp4";     // "mp4", "target10", "target16", "target25", "gif", "audio"
+    int targetSizeMb = 0;
+    int targetVideoBitrateKbps = 0;
+    int targetAudioBitrateKbps = 128;
+    int twoPassNumber = 0;            // 0 = normal, 1 = pass 1, 2 = pass 2
+    QString passLogFile;
 };
 
 class Backend : public QObject {
@@ -113,6 +203,12 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl videoUrl READ videoUrl NOTIFY stateChanged)
     Q_PROPERTY(QUrl videoThumbUrl READ videoThumbUrl NOTIFY stateChanged)
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY stateChanged)
+
+    // Multi-clip joiner
+    Q_PROPERTY(QVariantList clips READ clips NOTIFY clipsChanged)
+    Q_PROPERTY(QStringList clipPaths READ clipPaths NOTIFY clipsChanged)
+    Q_PROPERTY(int clipCount READ clipCount NOTIFY clipsChanged)
+    Q_PROPERTY(QString clipTransition READ clipTransition WRITE setClipTransition NOTIFY stateChanged)
 
     Q_PROPERTY(double videoTrimStart READ videoTrimStart WRITE setVideoTrimStart NOTIFY trimChanged)
     Q_PROPERTY(double videoTrimEnd READ videoTrimEnd WRITE setVideoTrimEnd NOTIFY trimChanged)
@@ -135,18 +231,34 @@ class Backend : public QObject {
     Q_PROPERTY(bool fadeIn READ fadeIn WRITE setFadeIn NOTIFY stateChanged)
     Q_PROPERTY(bool fadeOut READ fadeOut WRITE setFadeOut NOTIFY stateChanged)
     Q_PROPERTY(bool normalizeLoudness READ normalizeLoudness WRITE setNormalizeLoudness NOTIFY stateChanged)
+    Q_PROPERTY(bool cleanSpeech READ cleanSpeech WRITE setCleanSpeech NOTIFY stateChanged)
+    Q_PROPERTY(bool autoDuck READ autoDuck WRITE setAutoDuck NOTIFY stateChanged)
+
+    // Silence / dead-air removal
+    Q_PROPERTY(bool removeSilence READ removeSilence WRITE setRemoveSilence NOTIFY stateChanged)
+    Q_PROPERTY(bool detectingSilence READ detectingSilence NOTIFY silenceChanged)
+    Q_PROPERTY(bool silenceAnalyzed READ silenceAnalyzed NOTIFY silenceChanged)
+    Q_PROPERTY(int silencePauseCount READ silencePauseCount NOTIFY silenceChanged)
+    Q_PROPERTY(double silenceSavedSec READ silenceSavedSec NOTIFY silenceChanged)
 
     Q_PROPERTY(bool vocalSeparatorAvailable READ vocalSeparatorAvailable NOTIFY stateChanged)
     Q_PROPERTY(QString vocalSeparatorTool READ vocalSeparatorTool NOTIFY stateChanged)
     Q_PROPERTY(bool isolateVocals READ isolateVocals WRITE setIsolateVocals NOTIFY stateChanged)
 
+    // Local AI Auto-Captions (whisper)
+    Q_PROPERTY(bool whisperAvailable READ whisperAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QString whisperTool READ whisperTool NOTIFY stateChanged)
+    Q_PROPERTY(bool transcribing READ transcribing NOTIFY stateChanged)
+
     Q_PROPERTY(bool enhanceVideo READ enhanceVideo WRITE setEnhanceVideo NOTIFY stateChanged)
     Q_PROPERTY(QVariantList masks READ masks NOTIFY masksChanged)
-    Q_PROPERTY(bool canUndoMask READ canUndoMask NOTIFY masksChanged)
-    Q_PROPERTY(bool canRedoMask READ canRedoMask NOTIFY masksChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    Q_PROPERTY(bool canUndoMask READ canUndoMask NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedoMask READ canRedoMask NOTIFY historyChanged)
     Q_PROPERTY(bool losslessVideo READ losslessVideo NOTIFY stateChanged)
 
-    // 10 quick video editing properties
+    // Video editing properties
     Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY stateChanged)
     Q_PROPERTY(QString smoothSlowMo READ smoothSlowMo WRITE setSmoothSlowMo NOTIFY stateChanged)
     Q_PROPERTY(bool speedRampEnabled READ speedRampEnabled WRITE setSpeedRampEnabled NOTIFY stateChanged)
@@ -165,6 +277,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool videoFadeOut READ videoFadeOut WRITE setVideoFadeOut NOTIFY stateChanged)
 
     Q_PROPERTY(QString colorPreset READ colorPreset WRITE setColorPreset NOTIFY stateChanged)
+    Q_PROPERTY(double colorBrightness READ colorBrightness WRITE setColorBrightness NOTIFY stateChanged)
+    Q_PROPERTY(double colorContrast READ colorContrast WRITE setColorContrast NOTIFY stateChanged)
+    Q_PROPERTY(double colorSaturation READ colorSaturation WRITE setColorSaturation NOTIFY stateChanged)
+    Q_PROPERTY(double colorWarmth READ colorWarmth WRITE setColorWarmth NOTIFY stateChanged)
+    Q_PROPERTY(QString lutPath READ lutPath WRITE setLutPath NOTIFY stateChanged)
+    Q_PROPERTY(QString lutName READ lutName NOTIFY stateChanged)
     Q_PROPERTY(bool vignette READ vignette WRITE setVignette NOTIFY stateChanged)
 
     Q_PROPERTY(QString playbackMode READ playbackMode WRITE setPlaybackMode NOTIFY stateChanged)
@@ -183,6 +301,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool hwEncoderAvailable READ hwEncoderAvailable NOTIFY stateChanged)
     Q_PROPERTY(QString hwEncoderName READ hwEncoderName NOTIFY stateChanged)
     Q_PROPERTY(bool useHardwareEncode READ useHardwareEncode WRITE setUseHardwareEncode NOTIFY stateChanged)
+
+    // Export format & live progress
+    Q_PROPERTY(QString exportFormat READ exportFormat WRITE setExportFormat NOTIFY stateChanged)
+    Q_PROPERTY(int targetSizeMb READ targetSizeMb WRITE setTargetSizeMb NOTIFY stateChanged)
+    Q_PROPERTY(double exportProgress READ exportProgress NOTIFY progressChanged)
+    Q_PROPERTY(QString exportEta READ exportEta NOTIFY progressChanged)
+    Q_PROPERTY(double previewProgress READ previewProgress NOTIFY progressChanged)
 
     Q_PROPERTY(int activeEditCount READ activeEditCount NOTIFY stateChanged)
     Q_PROPERTY(bool hasVideoEdits READ hasActiveVideoEdits NOTIFY stateChanged)
@@ -222,6 +347,17 @@ public:
     QUrl videoThumbUrl() const { return m_videoThumbUrl; }
     bool hasVideo() const { return !m_videoPath.isEmpty(); }
 
+    // Multi-clip joiner
+    QVariantList clips() const;
+    QStringList clipPaths() const;
+    int clipCount() const { return m_clips.size(); }
+    QString clipTransition() const { return m_clipTransition; }
+    void setClipTransition(const QString &transition);
+    Q_INVOKABLE void pickAdditionalClip();
+    Q_INVOKABLE bool addClip(const QString &pathOrUrl);
+    Q_INVOKABLE void removeClip(int index);
+    Q_INVOKABLE void moveClip(int fromIndex, int toIndex);
+
     double videoTrimStart() const { return m_videoTrimStart; }
     void setVideoTrimStart(double seconds);
     double videoTrimEnd() const { return m_videoTrimEnd; }
@@ -252,17 +388,41 @@ public:
     void setFadeOut(bool enabled);
     bool normalizeLoudness() const { return m_normalizeLoudness; }
     void setNormalizeLoudness(bool enabled);
+    bool cleanSpeech() const { return m_cleanSpeech; }
+    void setCleanSpeech(bool enabled);
+    bool autoDuck() const { return m_autoDuck; }
+    void setAutoDuck(bool enabled);
+
+    // Silence removal
+    bool removeSilence() const { return m_removeSilence; }
+    void setRemoveSilence(bool enabled);
+    bool detectingSilence() const { return m_detectingSilence; }
+    bool silenceAnalyzed() const { return m_silenceAnalyzed; }
+    int silencePauseCount() const { return m_silencePauseCount; }
+    double silenceSavedSec() const { return m_silenceSavedSec; }
+    QList<TimeRange> keptSegments() const { return m_keptSegments; }
+    Q_INVOKABLE void detectSilence();
+    bool detectSilenceSync(QString *errorOut = nullptr);
 
     bool vocalSeparatorAvailable() const { return !m_vocalSeparatorBin.isEmpty(); }
     QString vocalSeparatorTool() const { return m_vocalSeparatorTool; }
     bool isolateVocals() const { return m_isolateVocals; }
     void setIsolateVocals(bool enabled);
 
+    // Local AI Auto-Captions
+    bool whisperAvailable() const { return !m_whisperBin.isEmpty(); }
+    QString whisperTool() const { return m_whisperTool; }
+    bool transcribing() const { return m_transcribing; }
+    Q_INVOKABLE void generateAutoCaptions();
+    Q_INVOKABLE void cancelAutoCaptions();
+
     bool enhanceVideo() const { return m_enhanceVideo; }
     void setEnhanceVideo(bool enabled);
     QVariantList masks() const;
-    bool canUndoMask() const { return !m_maskUndoStack.isEmpty(); }
-    bool canRedoMask() const { return !m_maskRedoStack.isEmpty(); }
+    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    bool canRedo() const { return !m_redoStack.isEmpty(); }
+    bool canUndoMask() const { return canUndo(); }
+    bool canRedoMask() const { return canRedo(); }
     bool losslessVideo() const;
 
     // Video editing getters/setters
@@ -300,6 +460,20 @@ public:
 
     QString colorPreset() const { return m_colorPreset; }
     void setColorPreset(const QString &preset);
+    double colorBrightness() const { return m_colorBrightness; }
+    void setColorBrightness(double value);
+    double colorContrast() const { return m_colorContrast; }
+    void setColorContrast(double value);
+    double colorSaturation() const { return m_colorSaturation; }
+    void setColorSaturation(double value);
+    double colorWarmth() const { return m_colorWarmth; }
+    void setColorWarmth(double value);
+    QString lutPath() const { return m_lutPath; }
+    void setLutPath(const QString &pathOrUrl);
+    QString lutName() const;
+    Q_INVOKABLE void pickLut();
+    Q_INVOKABLE void clearLut();
+    Q_INVOKABLE void resetColorAdjustments();
     bool vignette() const { return m_vignette; }
     void setVignette(bool enabled);
 
@@ -330,6 +504,14 @@ public:
     bool useHardwareEncode() const { return m_useHardwareEncode; }
     void setUseHardwareEncode(bool enabled);
 
+    QString exportFormat() const { return m_exportFormat; }
+    void setExportFormat(const QString &format);
+    int targetSizeMb() const { return m_targetSizeMb; }
+    void setTargetSizeMb(int mb);
+    double exportProgress() const { return m_exportProgress; }
+    QString exportEta() const { return m_exportEta; }
+    double previewProgress() const { return m_previewProgress; }
+
     int activeEditCount() const;
     bool hasActiveVideoEdits() const { return !losslessVideo(); }
     bool hasHeavyEffects() const;
@@ -348,9 +530,7 @@ public:
     QString downloadTarget() const { return m_downloadTarget; }
 
     bool exporting() const { return m_exporting; }
-    bool canExport() const {
-        return hasVideo() && (hasAudio() || hasActiveVideoEdits()) && !m_exporting && !m_downloading && m_toolsAvailable;
-    }
+    bool canExport() const;
     bool toolsAvailable() const { return m_toolsAvailable; }
 
     QString outputPath() const { return m_outputPath; }
@@ -375,24 +555,46 @@ public:
     Q_INVOKABLE void updateMaskTime(const QString &id, bool hasTimeRange, double start, double end);
     Q_INVOKABLE void removeMask(const QString &id);
     Q_INVOKABLE void clearMasks();
-    Q_INVOKABLE void undoMask();
-    Q_INVOKABLE void redoMask();
+
+    // Global undo/redo (undoMask/redoMask retained as aliases for backwards compatibility).
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    Q_INVOKABLE void undoMask() { undo(); }
+    Q_INVOKABLE void redoMask() { redo(); }
+    Q_INVOKABLE void beginEditGroup();
+    Q_INVOKABLE void endEditGroup();
 
     Q_INVOKABLE void downloadFromUrl(const QString &url, const QString &target);
     Q_INVOKABLE void cancelDownload();
 
     Q_INVOKABLE void exportDefault();
     Q_INVOKABLE void exportAs();
+    Q_INVOKABLE void cancelExport();
+    Q_INVOKABLE bool saveCurrentFrame(double timestampSeconds, const QString &destinationPath = {});
     Q_INVOKABLE void openOutputFile();
     Q_INVOKABLE void openOutputFolder();
     Q_INVOKABLE void clearAll();
     Q_INVOKABLE QString formatTime(double seconds) const;
 
     static double parseTime(const QString &text, bool *ok = nullptr);
-    static QString defaultOutputPath(const QString &videoPath, bool hasReplacementAudio = true);
+    static int targetMbForFormat(const QString &exportFormat, int customTargetMb = 0);
+    static int computeTargetVideoBitrateKbps(int targetMb, double durationSec, bool hasAudio,
+                                             int *audioBitrateKbpsOut = nullptr);
+    static QString defaultOutputPath(const QString &videoPath, bool hasReplacementAudio = true,
+                                     const QString &exportFormat = "mp4", int targetSizeMb = 0);
     static QString findLatestVideo(const QString &directory);
     static MediaProbe probeFile(const QString &ffprobeBin, const QString &path);
     static MaskBox clampMaskToVideo(const MaskBox &box, int videoWidth, int videoHeight);
+
+    static bool parseFfmpegProgressLine(const QString &line, qint64 *outTimeUsOut, bool *endedOut = nullptr);
+    static double computeProgress(qint64 outTimeUs, double expectedDurationSec);
+    static QString formatEta(double progress, double elapsedSec);
+    static QList<TimeRange> parseSilenceDetectOutput(const QString &stderrText, double clipDuration,
+                                                     double padSec = 0.08, double minKeepSec = 0.15,
+                                                     int *pauseCountOut = nullptr);
+    static QStringList buildWhisperArgs(const QString &tool, const QString &wavPath,
+                                        const QString &outDir, const QString &modelPath = {});
+    static QString findWhisperModelPath();
 
     static double computeTrimmedDuration(const ExportOptions &opts);
     static double computeEffectiveDuration(const ExportOptions &opts);
@@ -403,9 +605,14 @@ public:
     static QString buildVideoFilterChain(const ExportOptions &opts);
     static QString buildVideoFilterGraph(const ExportOptions &opts, const QString &inLabel,
                                          const QString &outLabel, bool *isComplexOut = nullptr,
-                                         bool includeVaapiUpload = false);
+                                         bool includeVaapiUpload = false,
+                                         bool includeTemporalFilters = true);
     static QStringList buildVidstabPass1Args(const ExportOptions &opts, const QString &trfPath);
     static QStringList buildFfmpegArgs(const ExportOptions &opts);
+    static QStringList buildGifArgs(const ExportOptions &opts);
+    static QStringList buildAudioOnlyArgs(const ExportOptions &opts);
+    static QStringList buildFrameExportArgs(const ExportOptions &opts, double timestampSeconds,
+                                            const QString &outPngPath);
     static QStringList buildPreviewRenderArgs(const ExportOptions &opts);
     static QStringList buildYtDlpArgs(const QString &url, const QString &downloadsDir, const QString &target);
     static QVariantList computePeaksFromPcm(const QByteArray &pcm16, int bucketCount = 160);
@@ -422,6 +629,10 @@ signals:
     void effectiveDurationChanged();
     void waveformChanged();
     void masksChanged();
+    void historyChanged();
+    void clipsChanged();
+    void silenceChanged();
+    void progressChanged();
     void previewCacheChanged();
     void previewRenderFinished(bool ok, const QUrl &previewUrl);
     void exportFinished(bool ok, const QString &outputPath);
@@ -430,9 +641,11 @@ signals:
 private:
     enum class ExportStage {
         Idle,
+        DetectingSilence,
         StabilizingPass1,
         ExtractingOriginalAudio,
         IsolatingVocals,
+        TwoPassEncodePass1,
         MuxingFinal
     };
 
@@ -442,8 +655,15 @@ private:
         Rendering
     };
 
+    enum class CaptionStage {
+        Idle,
+        ExtractingWav,
+        Transcribing
+    };
+
     QString normalizePath(const QString &pathOrUrl) const;
     void detectVocalSeparator();
+    void detectWhisperTool();
     void detectFfmpegCapabilities();
     void generateThumbnail(const QString &videoPath);
     void startWaveformExtraction(const QString &audioPath);
@@ -453,14 +673,22 @@ private:
                                        bool allowHardwareEncode = true) const;
     void startExport(const QString &destinationPath);
     void finishExportFailure(const QString &message);
+    void startPostSilenceExportStages();
     void startAudioPrepOrFinalMux();
     void startVocalSeparationStage();
     void startFinalMuxStage(const QString &isolatedVocalsPath, bool allowHardwareEncode = true);
-    void pushMaskUndoState();
+    void handleExportProgressOutput();
+    void handlePreviewProgressOutput();
+    void invalidateSilenceAnalysis();
+    void recalcClipsMetadata(bool resetTrim);
+    EditSnapshot captureSnapshot() const;
+    void restoreSnapshot(const EditSnapshot &snap);
+    void recordUndoSnapshot(const QString &coalesceTag = {});
     void clampRampToTrim();
     void startPreviewFinalPass();
     void finishPreviewFailure(const QString &message);
     void generatePreviewThumbnail(const QString &previewVideoPath);
+    QStringList buildSilenceDetectArgs() const;
     static QString findIsolatedVocalsWav(const QString &stemsDir);
 
     FilePicker *m_picker = nullptr;
@@ -470,6 +698,8 @@ private:
     QString m_ytDlpBin;
     QString m_vocalSeparatorBin;
     QString m_vocalSeparatorTool;
+    QString m_whisperBin;
+    QString m_whisperTool;
     bool m_toolsAvailable = false;
     bool m_vidstabAvailable = false;
     QString m_hwEncoderName;
@@ -478,8 +708,11 @@ private:
     QString m_lastVideoDir;
     QString m_lastAudioDir;
     QString m_lastSubtitleDir;
+    QString m_lastLutDir;
 
     QString m_videoPath;
+    QList<ClipItem> m_clips;
+    QString m_clipTransition = "cut";
     double m_videoDuration = 0.0;
     int m_videoWidth = 0;
     int m_videoHeight = 0;
@@ -503,10 +736,28 @@ private:
     bool m_fadeIn = false;
     bool m_fadeOut = false;
     bool m_normalizeLoudness = false;
+    bool m_cleanSpeech = false;
+    bool m_autoDuck = false;
     bool m_isolateVocals = false;
     bool m_enhanceVideo = false;
 
-    // 10 quick video editing fields
+    // Silence detection / jump-cut
+    bool m_removeSilence = false;
+    bool m_detectingSilence = false;
+    bool m_silenceAnalyzed = false;
+    int m_silencePauseCount = 0;
+    double m_silenceSavedSec = 0.0;
+    QList<TimeRange> m_keptSegments;
+    QProcess m_silenceProcess;
+
+    // Auto-captions
+    bool m_transcribing = false;
+    CaptionStage m_captionStage = CaptionStage::Idle;
+    std::unique_ptr<QTemporaryDir> m_captionsDir;
+    QString m_captionWavPath;
+    QProcess m_captionProcess;
+
+    // Video editing fields
     double m_playbackSpeed = 1.0;
     QString m_smoothSlowMo = "off";
     bool m_speedRampEnabled = false;
@@ -525,6 +776,11 @@ private:
     bool m_videoFadeOut = false;
 
     QString m_colorPreset = "none";
+    double m_colorBrightness = 0.0;
+    double m_colorContrast = 0.0;
+    double m_colorSaturation = 0.0;
+    double m_colorWarmth = 0.0;
+    QString m_lutPath;
     bool m_vignette = false;
 
     QString m_playbackMode = "normal";
@@ -539,10 +795,17 @@ private:
     QString m_subtitlePath;
 
     bool m_useHardwareEncode = false;
+    QString m_exportFormat = "mp4";
+    int m_targetSizeMb = 0;
 
     QList<MaskBox> m_masks;
-    QList<QList<MaskBox>> m_maskUndoStack;
-    QList<QList<MaskBox>> m_maskRedoStack;
+    QList<EditSnapshot> m_undoStack;
+    QList<EditSnapshot> m_redoStack;
+    int m_editGroupDepth = 0;
+    bool m_editGroupRecorded = false;
+    bool m_restoringSnapshot = false;
+    QString m_lastUndoTag;
+    QElapsedTimer m_lastUndoTimer;
 
     bool m_downloading = false;
     QString m_downloadTarget;
@@ -553,7 +816,17 @@ private:
     QString m_pendingTempPath;
     QString m_pendingTrfPath;
     QString m_pendingVocalsPath;
+    QString m_pendingPassLogPath;
+    int m_pendingTargetVideoKbps = 0;
+    int m_pendingTargetAudioKbps = 128;
     bool m_tryingHardwareEncode = false;
+    double m_exportProgress = 0.0;
+    QString m_exportEta;
+    double m_exportStageBase = 0.0;
+    double m_exportStageWeight = 1.0;
+    double m_exportExpectedDuration = 0.0;
+    QByteArray m_exportProgressBuf;
+    QElapsedTimer m_exportTimer;
     std::unique_ptr<QTemporaryDir> m_exportWorkDir;
     QString m_outputPath;
     QString m_statusText;
@@ -567,6 +840,8 @@ private:
 
     bool m_renderingPreview = false;
     PreviewStage m_previewStage = PreviewStage::Idle;
+    double m_previewProgress = 0.0;
+    QByteArray m_previewProgressBuf;
     std::unique_ptr<QTemporaryDir> m_previewCacheDir;
     QString m_previewCachePath;
     QUrl m_previewCacheUrl;

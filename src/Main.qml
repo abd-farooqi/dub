@@ -27,6 +27,8 @@ ApplicationWindow {
     property bool maskMode: false
     property string selectedMaskId: ""
     property bool videoHasFrame: false
+    property bool safeZonesVisible: false
+    property real previewPositionSec: 0.0
     property bool compareHold: false
     property bool compareToggle: false
     readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode
@@ -35,6 +37,50 @@ ApplicationWindow {
     property bool modalOpen: helpVisible || libraryOpen || editDrawerOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
                                   audioPreview.playbackState === MediaPlayer.PlayingState
+
+    function activeTimelineDuration() {
+        if (win.usingRenderedPreview)
+            return Math.max(0.1, backend.effectiveDuration)
+        return Math.max(0.1, backend.videoDuration)
+    }
+
+    function currentFrameTimestamp() {
+        if (win.usingRenderedPreview)
+            return Math.min(backend.videoDuration, backend.videoTrimStart + win.previewPositionSec)
+        return Math.max(0.0, Math.min(backend.videoDuration, win.previewPositionSec))
+    }
+
+    function seekVideoTo(seconds) {
+        if (!backend.hasVideo)
+            return
+        var dur = win.activeTimelineDuration()
+        var clamped = Math.max(0.0, Math.min(dur, seconds))
+        win.previewPositionSec = clamped
+        var targetSrc = win.usingRenderedPreview ? backend.previewCacheUrl : backend.videoUrl
+        if (videoPlayer.source !== targetSrc)
+            videoPlayer.source = targetSrc
+        var targetMs = Math.round(clamped * 1000)
+        if (videoPlayer.playbackState === MediaPlayer.StoppedState) {
+            videoPlayer.pause()
+            win.videoHasFrame = true
+        }
+        videoPlayer.position = targetMs
+        if (audioPreview.playbackState === MediaPlayer.PlayingState && backend.hasAudio) {
+            var relSec = win.usingRenderedPreview ? clamped : Math.max(0.0, clamped - backend.videoTrimStart)
+            audioPreview.position = Math.round((backend.audioStart + relSec / Math.max(0.25, backend.playbackSpeed)) * 1000)
+        }
+    }
+
+    function stepFrame(deltaSeconds) {
+        if (!backend.hasVideo)
+            return
+        if (win.previewPlaying) {
+            videoPlayer.pause()
+            if (audioPreview.playbackState === MediaPlayer.PlayingState)
+                audioPreview.pause()
+        }
+        win.seekVideoTo(win.previewPositionSec + deltaSeconds)
+    }
 
     function typingInField() {
         var f = win.activeFocusItem
@@ -78,16 +124,26 @@ ApplicationWindow {
         if (backend.hasVideo) {
             if (win.usingRenderedPreview) {
                 videoPlayer.source = backend.previewCacheUrl
-                videoPlayer.position = 0
+                var startR = (win.previewPositionSec > 0.05 && win.previewPositionSec < backend.effectiveDuration - 0.15)
+                    ? win.previewPositionSec : 0.0
+                videoPlayer.position = Math.round(startR * 1000)
+                win.previewPositionSec = startR
             } else {
                 videoPlayer.source = backend.videoUrl
-                videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+                var trimEnd = backend.videoTrimEnd > backend.videoTrimStart ? backend.videoTrimEnd : backend.videoDuration
+                var startV = (win.previewPositionSec >= backend.videoTrimStart && win.previewPositionSec < trimEnd - 0.15)
+                    ? win.previewPositionSec : backend.videoTrimStart
+                videoPlayer.position = Math.round(startV * 1000)
+                win.previewPositionSec = startV
             }
             videoPlayer.play()
         }
         if (backend.hasAudio) {
             audioPreview.source = backend.audioUrl
-            audioPreview.position = Math.round(backend.audioStart * 1000)
+            var relA = win.usingRenderedPreview
+                ? win.previewPositionSec
+                : Math.max(0.0, win.previewPositionSec - backend.videoTrimStart)
+            audioPreview.position = Math.round((backend.audioStart + relA / Math.max(0.25, backend.playbackSpeed)) * 1000)
             audioPreview.play()
         }
     }
@@ -131,6 +187,8 @@ ApplicationWindow {
                 win.videoHasFrame = true
         }
         onPositionChanged: {
+            if (playbackState === MediaPlayer.PlayingState)
+                win.previewPositionSec = position / 1000.0
             if (playbackState !== MediaPlayer.PlayingState)
                 return
             if (win.usingRenderedPreview)
@@ -183,6 +241,8 @@ ApplicationWindow {
                 win.maskMode = false
                 win.selectedMaskId = ""
                 win.videoHasFrame = false
+                win.safeZonesVisible = false
+                win.previewPositionSec = 0.0
                 win.compareHold = false
                 win.compareToggle = false
             }
@@ -195,6 +255,11 @@ ApplicationWindow {
             }
         }
         function onTrimChanged() {
+            if (backend.hasVideo) {
+                var endT = backend.videoTrimEnd > backend.videoTrimStart ? backend.videoTrimEnd : backend.videoDuration
+                if (win.previewPositionSec < backend.videoTrimStart || win.previewPositionSec > endT)
+                    win.previewPositionSec = backend.videoTrimStart
+            }
             if (win.previewPlaying && backend.hasVideo) {
                 videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
                 if (backend.hasAudio)
@@ -275,14 +340,22 @@ ApplicationWindow {
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.editDrawerOpen = false; win.libraryOpen = !win.libraryOpen } } }
     Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.openUrlDialog(backend.hasVideo ? "audio" : "video") } }
+    Shortcut { sequence: "G"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode) win.safeZonesVisible = !win.safeZonesVisible } }
+    Shortcut { sequence: "C"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo && !backend.exporting) backend.saveCurrentFrame(win.currentFrameTimestamp()) } }
+    Shortcut { sequence: ","; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(-1.0 / 30.0) } }
+    Shortcut { sequence: "."; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(1.0 / 30.0) } }
+    Shortcut { sequence: "Left"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(-1.0 / 30.0) } }
+    Shortcut { sequence: "Right"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(1.0 / 30.0) } }
+    Shortcut { sequence: "Shift+Left"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(-1.0) } }
+    Shortcut { sequence: "Shift+Right"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.stepFrame(1.0) } }
     Shortcut { sequence: "["; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(-1) } }
     Shortcut { sequence: "]"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(1) } }
     Shortcut { sequence: "Shift+["; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(-5) } }
     Shortcut { sequence: "Shift+]"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(5) } }
     Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.canExport) backend.exportDefault() } }
     Shortcut { sequences: [StandardKey.Save]; context: Qt.ApplicationShortcut; onActivated: { if (backend.canExport) backend.exportAs() } }
-    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && backend.canUndoMask) backend.undoMask() } }
-    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && backend.canRedoMask) backend.redoMask() } }
+    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !backend.exporting && backend.canUndo) backend.undo() } }
+    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !backend.exporting && backend.canRedo) backend.redo() } }
     Shortcut { sequence: "O"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.outputPath !== "") backend.openOutputFile() } }
     Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) { win.stopPreview(); backend.clearAll() } } }
 
@@ -446,8 +519,11 @@ ApplicationWindow {
                         id: videoDrop
                         anchors.fill: parent
                         onDropped: function(drop) {
-                            if (drop.hasUrls && drop.urls.length > 0)
+                            if (drop.hasUrls && drop.urls.length > 0) {
                                 backend.setVideoPath(drop.urls[0].toString())
+                                for (var i = 1; i < drop.urls.length; i++)
+                                    backend.addClip(drop.urls[i].toString())
+                            }
                         }
                     }
 
@@ -609,7 +685,7 @@ ApplicationWindow {
                                 id: videoCanvas
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumHeight: 190
+                                Layout.minimumHeight: 175
                                 thumbUrl: backend.videoThumbUrl
                                 previewThumbUrl: backend.previewThumbUrl
                                 previewCacheReady: backend.previewCacheReady
@@ -621,7 +697,7 @@ ApplicationWindow {
                                 selectedMaskId: win.selectedMaskId
                                 playing: videoPlayer.playbackState === MediaPlayer.PlayingState
                                 hasVideoFrame: win.videoHasFrame
-                                currentSeconds: videoPlayer.position / 1000.0
+                                currentSeconds: win.previewPositionSec
                                 trimStart: backend.videoTrimStart
                                 trimEnd: backend.videoTrimEnd > 0 ? backend.videoTrimEnd : backend.videoDuration
                                 playbackSpeed: backend.playbackSpeed
@@ -634,11 +710,16 @@ ApplicationWindow {
                                 reframeMode: backend.reframeMode
                                 reframeOffset: backend.reframeOffset
                                 colorPreset: backend.colorPreset
+                                colorBrightness: backend.colorBrightness
+                                colorContrast: backend.colorContrast
+                                colorSaturation: backend.colorSaturation
+                                colorWarmth: backend.colorWarmth
                                 vignette: backend.vignette
                                 videoFadeIn: backend.videoFadeIn
                                 videoFadeOut: backend.videoFadeOut
                                 overlayText: backend.overlayText
                                 overlayPosition: backend.overlayPosition
+                                safeZonesVisible: win.safeZonesVisible
                                 onTogglePlayback: win.togglePreview()
                                 onMaskCreated: function(x, y, w, h) {
                                     var id = backend.addMask(x, y, w, h)
@@ -654,18 +735,80 @@ ApplicationWindow {
                                 onReframeOffsetDragged: function(off) { backend.reframeOffset = off }
                             }
 
-                            // Video preview bar: Play/Stop + Compare (hold or \) + Render Preview (heavy effects)
+                            // Scrubbable video playhead timeline bar
+                            Item {
+                                id: playheadBar
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 22
+                                readonly property real totalDur: win.activeTimelineDuration()
+                                readonly property real frac: Math.max(0.0, Math.min(1.0, win.previewPositionSec / totalDur))
+                                readonly property real trimStartFrac: win.usingRenderedPreview ? 0.0 : Math.max(0.0, Math.min(1.0, backend.videoTrimStart / totalDur))
+                                readonly property real trimEndFrac: win.usingRenderedPreview ? 1.0 : Math.max(trimStartFrac, Math.min(1.0, (backend.videoTrimEnd > 0 ? backend.videoTrimEnd : totalDur) / totalDur))
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width
+                                    height: 6
+                                    radius: 3
+                                    color: "#22222c"
+
+                                    // Highlighted active trim span
+                                    Rectangle {
+                                        x: parent.width * playheadBar.trimStartFrac
+                                        width: Math.max(2, parent.width * (playheadBar.trimEndFrac - playheadBar.trimStartFrac))
+                                        height: parent.height
+                                        radius: 3
+                                        color: "#363645"
+                                    }
+
+                                    // Progress fill up to playhead
+                                    Rectangle {
+                                        x: parent.width * playheadBar.trimStartFrac
+                                        width: Math.max(0, Math.min(parent.width - x, parent.width * (playheadBar.frac - playheadBar.trimStartFrac)))
+                                        height: parent.height
+                                        radius: 3
+                                        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.72)
+                                    }
+                                }
+
+                                // Crisp playhead thumb
+                                Rectangle {
+                                    width: 10
+                                    height: 14
+                                    radius: Math.min(3, theme.radius)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: Math.max(0, Math.min(parent.width - width, parent.width * playheadBar.frac - width * 0.5))
+                                    color: theme.accent
+                                    border.color: "#0e0e10"
+                                    border.width: 1
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: !backend.exporting && backend.hasVideo
+                                    cursorShape: Qt.PointingHandCursor
+                                    preventStealing: true
+                                    function scrub(mx) {
+                                        var r = Math.max(0.0, Math.min(1.0, mx / Math.max(1, width)))
+                                        win.seekVideoTo(r * playheadBar.totalDur)
+                                    }
+                                    onPressed: function(mouse) { scrub(mouse.x) }
+                                    onPositionChanged: function(mouse) { if (pressed) scrub(mouse.x) }
+                                }
+                            }
+
+                            // Video preview bar: Play/Stop + Timestamp + Render Preview + Guides (G) + Frame (C) + Compare (\)
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                spacing: 5
 
                                 Button {
                                     id: previewPlayBtn
                                     text: win.previewPlaying ? qsTr("■ Stop") : qsTr("▶ Preview")
                                     enabled: !backend.exporting
                                     implicitHeight: 28
-                                    leftPadding: 10
-                                    rightPadding: 10
+                                    leftPadding: 9
+                                    rightPadding: 9
                                     topPadding: 0
                                     bottomPadding: 0
                                     onClicked: win.togglePreview()
@@ -690,10 +833,7 @@ ApplicationWindow {
                                 Label {
                                     text: {
                                         var _ = translator.language
-                                        var cur = videoPlayer.playbackState === MediaPlayer.PlayingState
-                                            ? (videoPlayer.position / 1000.0)
-                                            : (win.usingRenderedPreview ? 0 : backend.videoTrimStart)
-                                        return backend.formatTime(cur) + " / " + backend.formatTime(backend.effectiveDuration)
+                                        return backend.formatTime(win.previewPositionSec) + " / " + backend.formatTime(backend.effectiveDuration)
                                     }
                                     font.pixelSize: 11
                                     font.family: "monospace"
@@ -702,17 +842,17 @@ ApplicationWindow {
 
                                 Item { Layout.fillWidth: true }
 
-                                // Render Preview button for heavy FFmpeg-only effects (delogo, optical flow, vidstab, reverse/boomerang, subtitles)
+                                // Render Preview button for heavy FFmpeg-only effects
                                 Button {
                                     id: renderPreviewBtn
                                     visible: backend.hasHeavyEffects || backend.renderingPreview
                                     text: backend.renderingPreview
-                                        ? qsTr("Cancel Preview")
+                                        ? qsTr("Cancel %1%").arg(Math.round(backend.previewProgress * 100))
                                         : (backend.previewCacheReady ? qsTr("Preview Ready") : qsTr("Render Preview"))
                                     enabled: !backend.exporting && !backend.downloading
                                     implicitHeight: 28
-                                    leftPadding: 10
-                                    rightPadding: 10
+                                    leftPadding: 8
+                                    rightPadding: 8
                                     topPadding: 0
                                     bottomPadding: 0
                                     onClicked: {
@@ -753,14 +893,75 @@ ApplicationWindow {
                                     }
                                 }
 
+                                // Safe-Zone Guides toggle (G)
+                                Button {
+                                    id: guidesBtn
+                                    text: qsTr("Guides")
+                                    enabled: !backend.exporting && !win.maskMode
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: win.safeZonesVisible = !win.safeZonesVisible
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Toggle Reels / TikTok / Shorts safe-zone guides (G)")
+                                    contentItem: Label {
+                                        text: guidesBtn.text
+                                        font.pixelSize: 11
+                                        font.weight: win.safeZonesVisible ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: !guidesBtn.enabled ? "#5e5e6a"
+                                             : win.safeZonesVisible ? theme.accentForeground
+                                             : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: !guidesBtn.enabled ? "#17171d"
+                                             : win.safeZonesVisible ? theme.accent
+                                             : (guidesBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: win.safeZonesVisible ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
+                                // Save Current Frame PNG button (C)
+                                Button {
+                                    id: saveFrameBtn
+                                    text: qsTr("Frame")
+                                    enabled: !backend.exporting && backend.hasVideo
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: backend.saveCurrentFrame(win.currentFrameTimestamp())
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Save current frame as PNG beside video (C)")
+                                    contentItem: Label {
+                                        text: saveFrameBtn.text
+                                        font.pixelSize: 11
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: !saveFrameBtn.enabled ? "#5e5e6a" : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: !saveFrameBtn.enabled ? "#17171d" : (saveFrameBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
                                 // Hold-to-Compare (Before / After) button
                                 Button {
                                     id: compareBtn
                                     text: qsTr("Compare")
                                     enabled: !backend.exporting && !win.maskMode && (backend.hasVideoEdits || backend.previewCacheReady)
                                     implicitHeight: 28
-                                    leftPadding: 10
-                                    rightPadding: 10
+                                    leftPadding: 8
+                                    rightPadding: 8
                                     topPadding: 0
                                     bottomPadding: 0
                                     onPressed: win.compareHold = true
@@ -967,25 +1168,25 @@ ApplicationWindow {
                                 Button {
                                     text: "↶"
                                     flat: true
-                                    visible: backend.canUndoMask || backend.masks.length > 0
-                                    enabled: !backend.exporting && backend.canUndoMask
+                                    visible: backend.canUndo || backend.canRedo
+                                    enabled: !backend.exporting && backend.canUndo
                                     implicitWidth: 32
                                     implicitHeight: 32
-                                    onClicked: backend.undoMask()
+                                    onClicked: backend.undo()
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Undo mask (Ctrl+Z)")
+                                    ToolTip.text: qsTr("Undo (Ctrl+Z)")
                                 }
 
                                 Button {
                                     text: "↷"
                                     flat: true
-                                    visible: backend.canRedoMask
-                                    enabled: !backend.exporting && backend.canRedoMask
+                                    visible: backend.canRedo
+                                    enabled: !backend.exporting && backend.canRedo
                                     implicitWidth: 32
                                     implicitHeight: 32
-                                    onClicked: backend.redoMask()
+                                    onClicked: backend.redo()
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Redo mask (Ctrl+Shift+Z)")
+                                    ToolTip.text: qsTr("Redo (Ctrl+Shift+Z)")
                                 }
 
                                 CheckBox {
@@ -1069,6 +1270,17 @@ ApplicationWindow {
                                     }
                                     if (backend.vignette)
                                         list.push(qsTr("Vignette"))
+                                    if (Math.abs(backend.colorBrightness) > 0.005 || Math.abs(backend.colorContrast) > 0.005 ||
+                                        Math.abs(backend.colorSaturation) > 0.005 || Math.abs(backend.colorWarmth) > 0.005)
+                                        list.push(qsTr("Color"))
+                                    if (backend.lutPath !== "")
+                                        list.push("LUT")
+                                    if (backend.removeSilence)
+                                        list.push(qsTr("Jump-Cut"))
+                                    if (backend.cleanSpeech)
+                                        list.push(qsTr("Clean Speech"))
+                                    if (backend.autoDuck)
+                                        list.push(qsTr("Auto-Duck"))
                                     if (backend.videoFadeIn || backend.videoFadeOut)
                                         list.push(qsTr("Fade"))
                                     if (backend.playbackMode === "reverse")
@@ -1125,14 +1337,16 @@ ApplicationWindow {
                             // Video filename + actions row
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 1
                                     Label {
                                         Layout.fillWidth: true
-                                        text: backend.videoName
+                                        text: backend.clipCount > 1
+                                            ? qsTr("%1 (+%2 more)").arg(backend.videoName).arg(backend.clipCount - 1)
+                                            : backend.videoName
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                         color: "#f4f4f6"
@@ -1147,10 +1361,185 @@ ApplicationWindow {
                                 }
 
                                 Button {
+                                    text: qsTr("+ Clip")
+                                    flat: true
+                                    implicitHeight: 30
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    enabled: !backend.exporting && !backend.downloading
+                                    onClicked: backend.pickAdditionalClip()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add another video clip to stitch in sequence")
+                                }
+
+                                Button {
                                     text: qsTr("Change")
                                     flat: true
+                                    implicitHeight: 30
+                                    leftPadding: 8
+                                    rightPadding: 8
                                     enabled: !backend.exporting && !backend.downloading
                                     onClicked: backend.pickVideo()
+                                }
+                            }
+
+                            // Multi-clip concat queue strip (visible only when 2+ clips are queued)
+                            Rectangle {
+                                visible: backend.clipCount > 1
+                                Layout.fillWidth: true
+                                implicitHeight: clipQueueCol.implicitHeight + 12
+                                radius: Math.min(4, theme.radius)
+                                color: "#111116"
+                                border.color: "#282834"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: clipQueueCol
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 5
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label {
+                                            text: {
+                                                var _ = translator.language
+                                                return qsTr("%n clips", "", backend.clipCount)
+                                            }
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            color: theme.accent
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Button {
+                                            id: cutTransBtn
+                                            text: qsTr("Cut")
+                                            implicitHeight: 22
+                                            leftPadding: 8
+                                            rightPadding: 8
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            enabled: !backend.exporting
+                                            onClicked: backend.clipTransition = "cut"
+                                            contentItem: Label {
+                                                text: cutTransBtn.text
+                                                font.pixelSize: 10
+                                                font.weight: backend.clipTransition === "cut" ? Font.DemiBold : Font.Normal
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                                color: backend.clipTransition === "cut" ? theme.accentForeground : "#c4c4ce"
+                                            }
+                                            background: Rectangle {
+                                                radius: Math.min(3, theme.radius)
+                                                color: backend.clipTransition === "cut" ? theme.accent : "#1c1c24"
+                                                border.color: backend.clipTransition === "cut" ? theme.accent : "#30303c"
+                                                border.width: 1
+                                            }
+                                        }
+                                        Button {
+                                            id: xfadeTransBtn
+                                            text: qsTr("Crossfade")
+                                            implicitHeight: 22
+                                            leftPadding: 8
+                                            rightPadding: 8
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            enabled: !backend.exporting
+                                            onClicked: backend.clipTransition = "crossfade"
+                                            contentItem: Label {
+                                                text: xfadeTransBtn.text
+                                                font.pixelSize: 10
+                                                font.weight: backend.clipTransition === "crossfade" ? Font.DemiBold : Font.Normal
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                                color: backend.clipTransition === "crossfade" ? theme.accentForeground : "#c4c4ce"
+                                            }
+                                            background: Rectangle {
+                                                radius: Math.min(3, theme.radius)
+                                                color: backend.clipTransition === "crossfade" ? theme.accent : "#1c1c24"
+                                                border.color: backend.clipTransition === "crossfade" ? theme.accent : "#30303c"
+                                                border.width: 1
+                                            }
+                                        }
+                                    }
+
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+
+                                        Repeater {
+                                            model: backend.clips
+                                            delegate: Rectangle {
+                                                radius: Math.min(3, theme.radius)
+                                                color: "#1b1b24"
+                                                border.color: "#2d2d3a"
+                                                border.width: 1
+                                                implicitWidth: Math.min(200, clipChipRow.implicitWidth + 10)
+                                                implicitHeight: 24
+
+                                                RowLayout {
+                                                    id: clipChipRow
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 6
+                                                    anchors.rightMargin: 4
+                                                    spacing: 3
+
+                                                    Label {
+                                                        text: (index + 1) + "."
+                                                        font.pixelSize: 10
+                                                        font.family: "monospace"
+                                                        color: theme.accent
+                                                    }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.name
+                                                        font.pixelSize: 10
+                                                        color: "#d6d6de"
+                                                        elide: Text.ElideMiddle
+                                                    }
+                                                    Button {
+                                                        text: "‹"
+                                                        flat: true
+                                                        visible: index > 0
+                                                        implicitWidth: 16
+                                                        implicitHeight: 20
+                                                        leftPadding: 0
+                                                        rightPadding: 0
+                                                        topPadding: 0
+                                                        bottomPadding: 0
+                                                        enabled: !backend.exporting
+                                                        onClicked: backend.moveClip(index, index - 1)
+                                                    }
+                                                    Button {
+                                                        text: "›"
+                                                        flat: true
+                                                        visible: index + 1 < backend.clipCount
+                                                        implicitWidth: 16
+                                                        implicitHeight: 20
+                                                        leftPadding: 0
+                                                        rightPadding: 0
+                                                        topPadding: 0
+                                                        bottomPadding: 0
+                                                        enabled: !backend.exporting
+                                                        onClicked: backend.moveClip(index, index + 1)
+                                                    }
+                                                    Button {
+                                                        text: "×"
+                                                        flat: true
+                                                        implicitWidth: 16
+                                                        implicitHeight: 20
+                                                        leftPadding: 0
+                                                        rightPadding: 0
+                                                        topPadding: 0
+                                                        bottomPadding: 0
+                                                        enabled: !backend.exporting
+                                                        onClicked: backend.removeClip(index)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1229,83 +1618,176 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty audio state
-                        Item {
+                        // Empty audio state (+ compact Original Audio Polish strip when video has audio)
+                        ColumnLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: !backend.hasAudio
+                            spacing: 10
 
-                            ColumnLayout {
-                                anchors.centerIn: parent
-                                width: Math.min(parent.width - 24, 300)
-                                spacing: 10
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
 
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    width: 54
-                                    height: 54
-                                    radius: Math.min(12, theme.radius + 4)
-                                    color: "#1f1f26"
-                                    border.color: "#2e2e38"
-                                    border.width: 1
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: "♫"
-                                        font.pixelSize: 24
-                                        color: theme.accent
-                                    }
-                                }
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    width: Math.min(parent.width - 24, 300)
+                                    spacing: 10
 
-                                Label {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Drop a video or audio file")
-                                    font.pixelSize: 15
-                                    font.weight: Font.Medium
-                                    color: "#e6e6eb"
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Optional — leave empty to export video edits with original audio, or drop a track to swap/mix.")
-                                    font.pixelSize: 12
-                                    color: "#7f7f8a"
-                                    wrapMode: Text.WordWrap
-                                }
-
-                                RowLayout {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 4
-                                    spacing: 6
-
-                                    Button {
-                                        id: chooseAudioBtn
-                                        text: qsTr("Choose Audio")
-                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
-                                        onClicked: backend.pickAudio()
-                                        leftPadding: 14
-                                        rightPadding: 14
-                                        background: Rectangle {
-                                            radius: theme.radius
-                                            color: chooseAudioBtn.down ? "#2f2f3b" : chooseAudioBtn.hovered ? "#282832" : "#21212a"
-                                            border.color: "#343440"
-                                            border.width: 1
+                                    Rectangle {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        width: 54
+                                        height: 54
+                                        radius: Math.min(12, theme.radius + 4)
+                                        color: "#1f1f26"
+                                        border.color: "#2e2e38"
+                                        border.width: 1
+                                        Label {
+                                            anchors.centerIn: parent
+                                            text: "♫"
+                                            font.pixelSize: 24
+                                            color: theme.accent
                                         }
                                     }
 
-                                    Button {
-                                        text: qsTr("Library")
-                                        flat: true
-                                        enabled: !backend.exporting
-                                        onClicked: win.libraryOpen = true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: qsTr("Drop a video or audio file")
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        color: "#e6e6eb"
                                     }
 
-                                    Button {
-                                        text: qsTr("URL")
-                                        flat: true
-                                        enabled: !backend.exporting && !backend.downloading
-                                        onClicked: win.openUrlDialog("audio")
+                                    Label {
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: qsTr("Optional — leave empty to export video edits with original audio, or drop a track to swap/mix.")
+                                        font.pixelSize: 12
+                                        color: "#7f7f8a"
+                                        wrapMode: Text.WordWrap
+                                    }
+
+                                    RowLayout {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.topMargin: 4
+                                        spacing: 6
+
+                                        Button {
+                                            id: chooseAudioBtn
+                                            text: qsTr("Choose Audio")
+                                            enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                                            onClicked: backend.pickAudio()
+                                            leftPadding: 14
+                                            rightPadding: 14
+                                            background: Rectangle {
+                                                radius: theme.radius
+                                                color: chooseAudioBtn.down ? "#2f2f3b" : chooseAudioBtn.hovered ? "#282832" : "#21212a"
+                                                border.color: "#343440"
+                                                border.width: 1
+                                            }
+                                        }
+
+                                        Button {
+                                            text: qsTr("Library")
+                                            flat: true
+                                            enabled: !backend.exporting
+                                            onClicked: win.libraryOpen = true
+                                        }
+
+                                        Button {
+                                            text: qsTr("URL")
+                                            flat: true
+                                            enabled: !backend.exporting && !backend.downloading
+                                            onClicked: win.openUrlDialog("audio")
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Video-only Original Audio Polish quick toggles
+                            Rectangle {
+                                visible: backend.hasVideo && backend.videoHasAudio
+                                Layout.fillWidth: true
+                                implicitHeight: origAudioPolishCol.implicitHeight + 18
+                                radius: Math.min(6, theme.radius)
+                                color: "#111116"
+                                border.color: "#25252f"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: origAudioPolishCol
+                                    anchors.fill: parent
+                                    anchors.margins: 9
+                                    spacing: 4
+
+                                    Label {
+                                        text: qsTr("ORIGINAL AUDIO POLISH")
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        font.letterSpacing: 0.7
+                                        color: "#8e8e98"
+                                    }
+
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+
+                                        CheckBox {
+                                            text: qsTr("Clean speech")
+                                            checked: backend.cleanSpeech
+                                            enabled: !backend.exporting
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.cleanSpeech = checked
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Strip room hiss/hum and level speaking volume")
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Remove silences")
+                                            checked: backend.removeSilence
+                                            enabled: !backend.exporting
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.removeSilence = checked
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Detect & auto jump-cut dead air pauses")
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Normalize (-14 LUFS)")
+                                            checked: backend.normalizeLoudness
+                                            enabled: !backend.exporting
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.normalizeLoudness = checked
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Fade out")
+                                            checked: backend.fadeOut
+                                            enabled: !backend.exporting
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.fadeOut = checked
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: backend.removeSilence && (backend.silenceAnalyzed || backend.detectingSilence)
+                                        text: {
+                                            var _ = translator.language
+                                            if (backend.detectingSilence)
+                                                return qsTr("Scanning audio for silent pauses…")
+                                            if (backend.silencePauseCount > 0)
+                                                return qsTr("Found %n pause(s) — cuts %1s", "", backend.silencePauseCount)
+                                                    .arg(backend.silenceSavedSec.toLocaleString(Qt.locale(), 'f', 1))
+                                            return qsTr("No long silences detected")
+                                        }
+                                        font.pixelSize: 11
+                                        color: backend.silencePauseCount > 0 ? theme.accent : "#8e8e98"
                                     }
                                 }
                             }
@@ -1556,16 +2038,16 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // Fade in, Fade out, Normalize toggles
+                                    // Fade in, Fade out, Normalize, Clean speech & Auto-duck toggles
                                     Flow {
                                         Layout.fillWidth: true
-                                        spacing: 8
+                                        spacing: 6
 
                                         CheckBox {
                                             text: qsTr("Fade in")
                                             checked: backend.fadeIn
                                             enabled: !backend.exporting
-                                            implicitHeight: 30
+                                            implicitHeight: 28
                                             font.pixelSize: 12
                                             onToggled: backend.fadeIn = checked
                                         }
@@ -1574,7 +2056,7 @@ ApplicationWindow {
                                             text: qsTr("Fade out")
                                             checked: backend.fadeOut
                                             enabled: !backend.exporting
-                                            implicitHeight: 30
+                                            implicitHeight: 28
                                             font.pixelSize: 12
                                             onToggled: backend.fadeOut = checked
                                         }
@@ -1583,9 +2065,31 @@ ApplicationWindow {
                                             text: qsTr("Normalize (-14 LUFS)")
                                             checked: backend.normalizeLoudness
                                             enabled: !backend.exporting
-                                            implicitHeight: 30
+                                            implicitHeight: 28
                                             font.pixelSize: 12
                                             onToggled: backend.normalizeLoudness = checked
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Clean speech")
+                                            checked: backend.cleanSpeech
+                                            enabled: !backend.exporting
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.cleanSpeech = checked
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Strip room hiss/hum and level speaking volume")
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Auto-duck music")
+                                            checked: backend.autoDuck
+                                            enabled: !backend.exporting && (!backend.hasVideo || backend.videoHasAudio)
+                                            implicitHeight: 28
+                                            font.pixelSize: 12
+                                            onToggled: backend.autoDuck = checked
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: qsTr("Smoothly lower music whenever speech is detected")
                                         }
                                     }
 
@@ -1652,26 +2156,28 @@ ApplicationWindow {
                 }
             }
 
-            // Bottom status + export bar
+            // Bottom status + export bar (with thin live progress bar, Cancel, and multi-format selector)
             Rectangle {
+                id: bottomBar
                 Layout.fillWidth: true
                 implicitHeight: 58
                 radius: theme.radius
                 color: "#151519"
                 border.color: backend.errorText !== "" ? "#7f2d36" : "#27272f"
                 border.width: 1
+                clip: true
 
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 16
                     anchors.rightMargin: 14
-                    spacing: 10
+                    spacing: 8
 
                     BusyIndicator {
                         visible: backend.exporting
                         running: backend.exporting
-                        implicitWidth: 22
-                        implicitHeight: 22
+                        implicitWidth: 20
+                        implicitHeight: 20
                     }
 
                     Label {
@@ -1679,10 +2185,19 @@ ApplicationWindow {
                         elide: Text.ElideRight
                         font.pixelSize: 13
                         color: backend.errorText !== "" ? "#ff9aa2"
-                             : backend.outputPath !== "" ? "#86efac"
+                             : backend.outputPath !== "" && !backend.exporting ? "#86efac"
                              : "#9a9aa6"
                         text: {
                             var _ = translator.language
+                            if (backend.exporting) {
+                                var base = backend.statusText !== "" ? backend.statusText : qsTr("Working…")
+                                var pct = Math.round(backend.exportProgress * 100)
+                                if (pct > 0) {
+                                    var etaPart = backend.exportEta !== "" ? (" (" + backend.exportEta + ")") : ""
+                                    return base + " " + pct + "%" + etaPart
+                                }
+                                return base
+                            }
                             if (backend.errorText !== "") return backend.errorText
                             if (backend.statusText !== "") return backend.statusText
                             if (backend.canExport)
@@ -1707,23 +2222,72 @@ ApplicationWindow {
                         onClicked: backend.openOutputFolder()
                     }
 
+                    // Export Format selector (MP4, 10 MB, 16 MB, 25 MB, GIF, Audio)
+                    ComboBox {
+                        id: formatCombo
+                        visible: backend.hasVideo && !backend.exporting
+                        enabled: !backend.exporting && !backend.downloading
+                        implicitWidth: 112
+                        implicitHeight: 34
+                        font.pixelSize: 12
+                        Material.roundedScale: theme.radius
+                        textRole: "label"
+                        valueRole: "id"
+                        model: {
+                            var _ = translator.language
+                            return [
+                                { id: "mp4", label: "MP4" },
+                                { id: "target10", label: "10 MB" },
+                                { id: "target16", label: "16 MB" },
+                                { id: "target25", label: "25 MB" },
+                                { id: "gif", label: "GIF" },
+                                { id: "audio", label: qsTr("Audio Only") }
+                            ]
+                        }
+                        currentIndex: {
+                            for (var i = 0; i < model.length; i++) {
+                                if (model[i].id === backend.exportFormat)
+                                    return i
+                            }
+                            return 0
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < model.length)
+                                backend.exportFormat = model[idx].id
+                        }
+                    }
+
+                    Button {
+                        text: qsTr("Cancel")
+                        flat: true
+                        visible: backend.exporting
+                        onClicked: backend.cancelExport()
+                    }
+
                     Button {
                         text: qsTr("Save As…")
                         flat: true
+                        visible: !backend.exporting
                         enabled: backend.canExport
                         onClicked: backend.exportAs()
                     }
 
                     Button {
                         id: exportBtn
-                        text: backend.exporting
-                            ? qsTr("Working…")
-                            : (!backend.hasAudio
-                                ? qsTr("Export Video")
-                                : (backend.losslessVideo ? qsTr("Swap Audio") : qsTr("Render Video")))
+                        text: {
+                            var _ = translator.language
+                            if (backend.exporting) return qsTr("Working…")
+                            if (backend.exportFormat === "gif") return qsTr("Export GIF")
+                            if (backend.exportFormat === "audio") return qsTr("Extract Audio")
+                            if (backend.exportFormat === "target10") return qsTr("Export 10 MB")
+                            if (backend.exportFormat === "target16") return qsTr("Export 16 MB")
+                            if (backend.exportFormat === "target25") return qsTr("Export 25 MB")
+                            if (!backend.hasAudio) return qsTr("Export Video")
+                            return backend.losslessVideo ? qsTr("Swap Audio") : qsTr("Render Video")
+                        }
                         enabled: backend.canExport
-                        leftPadding: 18
-                        rightPadding: 18
+                        leftPadding: 16
+                        rightPadding: 16
                         implicitHeight: 36
                         onClicked: backend.exportDefault()
                         contentItem: Label {
@@ -1742,6 +2306,17 @@ ApplicationWindow {
                                  : theme.accent
                         }
                     }
+                }
+
+                // Thin accent progress bar along the bottom edge during export
+                Rectangle {
+                    visible: backend.exporting
+                    anchors.left: parent.left
+                    anchors.bottom: parent.bottom
+                    height: 3
+                    width: parent.width * Math.max(0.03, Math.min(1.0, backend.exportProgress))
+                    color: theme.accent
+                    Behavior on width { NumberAnimation { duration: 120 } }
                 }
             }
         }
@@ -2040,50 +2615,69 @@ ApplicationWindow {
                         }
                     }
 
-                    Repeater {
-                        model: [
-                            { k: "V", d: qsTr("Choose target video") },
-                            { k: "L", d: qsTr("Load latest video from Downloads") },
-                            { k: "A", d: qsTr("Choose audio or video source") },
-                            { k: "U", d: qsTr("Download video or audio from URL") },
-                            { k: "P", d: qsTr("Play / stop synced video & audio preview") },
-                            { k: "Shift+P", d: qsTr("Render quick 720p preview for heavy effects") },
-                            { k: "\\", d: qsTr("Compare before / after (toggle original)") },
-                            { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
-                            { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
-                            { k: "E", d: qsTr("Toggle video edits & recipes drawer") },
-                            { k: "Ctrl+Z", d: qsTr("Undo mask (Ctrl+Shift+Z: redo)") },
-                            { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
-                            { k: "S", d: qsTr("Toggle saved audio library drawer") },
-                            { k: "Space", d: qsTr("Export video / swap audio beside source") },
-                            { k: "Ctrl+S", d: qsTr("Save output to custom location") },
-                            { k: "O", d: qsTr("Open exported video") },
-                            { k: "R", d: qsTr("Reset both slots") },
-                            { k: "?", d: qsTr("Toggle this shortcut guide") },
-                            { k: "Q", d: qsTr("Quit") }
-                        ]
-                        delegate: RowLayout {
-                            Layout.fillWidth: true
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.d
-                                font.pixelSize: 12
-                                color: "#c9c9d1"
-                            }
-                            Rectangle {
-                                radius: Math.min(4, theme.radius)
-                                color: "#23232b"
-                                border.color: "#32323e"
-                                border.width: 1
-                                implicitWidth: keyLbl.implicitWidth + 12
-                                implicitHeight: 22
-                                Label {
-                                    id: keyLbl
-                                    anchors.centerIn: parent
-                                    text: modelData.k
-                                    font.pixelSize: 11
-                                    font.family: "monospace"
-                                    color: theme.accent
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(win.height - 130, helpListCol.implicitHeight)
+                        contentWidth: width
+                        contentHeight: helpListCol.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        ColumnLayout {
+                            id: helpListCol
+                            width: parent.width - 6
+                            spacing: 6
+
+                            Repeater {
+                                model: [
+                                    { k: "V", d: qsTr("Choose target video") },
+                                    { k: "L", d: qsTr("Load latest video from Downloads") },
+                                    { k: "A", d: qsTr("Choose audio or video source") },
+                                    { k: "U", d: qsTr("Download video or audio from URL") },
+                                    { k: "P", d: qsTr("Play / stop synced video & audio preview") },
+                                    { k: ", / . / ← / →", d: qsTr("Step video frame-by-frame (Shift: ±1s)") },
+                                    { k: "G", d: qsTr("Toggle 9:16 Reels / TikTok / Shorts safe-zone guides") },
+                                    { k: "C", d: qsTr("Save current frame as PNG beside video") },
+                                    { k: "Shift+P", d: qsTr("Render quick 720p preview for heavy effects") },
+                                    { k: "\\", d: qsTr("Compare before / after (toggle original)") },
+                                    { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
+                                    { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
+                                    { k: "E", d: qsTr("Toggle video edits & recipes drawer") },
+                                    { k: "Ctrl+Z", d: qsTr("Undo edit (Ctrl+Shift+Z: redo)") },
+                                    { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
+                                    { k: "S", d: qsTr("Toggle saved audio library drawer") },
+                                    { k: "Space", d: qsTr("Export video / swap audio beside source") },
+                                    { k: "Ctrl+S", d: qsTr("Save output to custom location") },
+                                    { k: "O", d: qsTr("Open exported video") },
+                                    { k: "R", d: qsTr("Reset both slots") },
+                                    { k: "?", d: qsTr("Toggle this shortcut guide") },
+                                    { k: "Q", d: qsTr("Quit") }
+                                ]
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.d
+                                        font.pixelSize: 12
+                                        color: "#c9c9d1"
+                                    }
+                                    Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: "#23232b"
+                                        border.color: "#32323e"
+                                        border.width: 1
+                                        implicitWidth: keyLbl.implicitWidth + 12
+                                        implicitHeight: 22
+                                        Label {
+                                            id: keyLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.k
+                                            font.pixelSize: 11
+                                            font.family: "monospace"
+                                            color: theme.accent
+                                        }
+                                    }
                                 }
                             }
                         }

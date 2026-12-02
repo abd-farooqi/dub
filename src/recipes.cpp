@@ -35,6 +35,10 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("flipHorizontal", false);
     s.insert("rotateDegrees", 0);
     s.insert("colorPreset", QString("none"));
+    s.insert("brightness", 0.0);
+    s.insert("contrast", 0.0);
+    s.insert("saturation", 0.0);
+    s.insert("warmth", 0.0);
     s.insert("vignette", false);
     s.insert("enhanceVideo", false);
     s.insert("videoFadeIn", false);
@@ -42,6 +46,9 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("fadeIn", false);
     s.insert("fadeOut", false);
     s.insert("normalizeLoudness", false);
+    s.insert("cleanSpeech", false);
+    s.insert("autoDuck", false);
+    s.insert("removeSilence", false);
     s.insert("freezeStartSec", 0.0);
     s.insert("freezeEndSec", 0.0);
     s.insert("stabilizeVideo", false);
@@ -73,6 +80,10 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     static const QStringList validColors{"none", "warm", "moody", "vivid", "crisp", "bw"};
     const QString col = raw.value("colorPreset", "none").toString();
     s.insert("colorPreset", validColors.contains(col) ? col : QString("none"));
+    s.insert("brightness", std::clamp(raw.value("brightness", 0.0).toDouble(), -0.5, 0.5));
+    s.insert("contrast", std::clamp(raw.value("contrast", 0.0).toDouble(), -0.5, 0.5));
+    s.insert("saturation", std::clamp(raw.value("saturation", 0.0).toDouble(), -1.0, 1.0));
+    s.insert("warmth", std::clamp(raw.value("warmth", 0.0).toDouble(), -1.0, 1.0));
     s.insert("vignette", raw.value("vignette", false).toBool());
 
     s.insert("enhanceVideo", raw.value("enhanceVideo", false).toBool());
@@ -81,6 +92,9 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     s.insert("fadeIn", raw.value("fadeIn", false).toBool());
     s.insert("fadeOut", raw.value("fadeOut", false).toBool());
     s.insert("normalizeLoudness", raw.value("normalizeLoudness", false).toBool());
+    s.insert("cleanSpeech", raw.value("cleanSpeech", false).toBool());
+    s.insert("autoDuck", raw.value("autoDuck", false).toBool());
+    s.insert("removeSilence", raw.value("removeSilence", false).toBool());
     s.insert("freezeStartSec", std::clamp(raw.value("freezeStartSec", 0.0).toDouble(), 0.0, 3.0));
     s.insert("freezeEndSec", std::clamp(raw.value("freezeEndSec", 0.0).toDouble(), 0.0, 3.0));
     s.insert("stabilizeVideo", raw.value("stabilizeVideo", false).toBool());
@@ -112,6 +126,13 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
     else if (col == "crisp") parts << tr("Crisp");
     else if (col == "bw") parts << tr("B&W");
 
+    if (std::abs(s.value("brightness", 0.0).toDouble()) > 0.005 ||
+        std::abs(s.value("contrast", 0.0).toDouble()) > 0.005 ||
+        std::abs(s.value("saturation", 0.0).toDouble()) > 0.005 ||
+        std::abs(s.value("warmth", 0.0).toDouble()) > 0.005) {
+        parts << tr("Color");
+    }
+
     if (s.value("vignette").toBool())
         parts << tr("Vignette");
     if (s.value("enhanceVideo").toBool())
@@ -126,6 +147,12 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
         parts << tr("Fades");
     if (s.value("normalizeLoudness").toBool())
         parts << "-14 LUFS";
+    if (s.value("cleanSpeech").toBool())
+        parts << tr("Clean Speech");
+    if (s.value("autoDuck").toBool())
+        parts << tr("Auto-Duck");
+    if (s.value("removeSilence").toBool())
+        parts << tr("Jump-Cut");
     if (s.value("freezeStartSec").toDouble() > 0.01 || s.value("freezeEndSec").toDouble() > 0.01)
         parts << tr("Freeze");
     if (s.value("stabilizeVideo").toBool())
@@ -214,6 +241,10 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("flipHorizontal", backend->flipHorizontal());
     settings.insert("rotateDegrees", backend->rotateDegrees());
     settings.insert("colorPreset", backend->colorPreset());
+    settings.insert("brightness", backend->colorBrightness());
+    settings.insert("contrast", backend->colorContrast());
+    settings.insert("saturation", backend->colorSaturation());
+    settings.insert("warmth", backend->colorWarmth());
     settings.insert("vignette", backend->vignette());
     settings.insert("enhanceVideo", backend->enhanceVideo());
     settings.insert("videoFadeIn", backend->videoFadeIn());
@@ -221,13 +252,15 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("fadeIn", backend->fadeIn());
     settings.insert("fadeOut", backend->fadeOut());
     settings.insert("normalizeLoudness", backend->normalizeLoudness());
+    settings.insert("cleanSpeech", backend->cleanSpeech());
+    settings.insert("autoDuck", backend->autoDuck());
+    settings.insert("removeSilence", backend->removeSilence());
     settings.insert("freezeStartSec", backend->freezeStartSec());
     settings.insert("freezeEndSec", backend->freezeEndSec());
     settings.insert("stabilizeVideo", backend->stabilizeVideo());
     settings.insert("useHardwareEncode", backend->useHardwareEncode());
     settings = sanitizeSettings(settings);
 
-    // Update existing custom recipe if a user saves with the same name.
     for (int i = 0; i < m_userRecipes.size(); ++i) {
         QVariantMap existing = m_userRecipes.at(i).toMap();
         if (QString::compare(existing.value("name").toString(), cleanName, Qt::CaseInsensitive) == 0) {
@@ -257,6 +290,47 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     return id;
 }
 
+QString EditRecipes::findRecipeId(const QString &nameOrId) const {
+    const QString needle = nameOrId.trimmed();
+    if (needle.isEmpty())
+        return {};
+
+    // Check user recipes first so a user recipe can override a built-in name if desired.
+    for (const QVariant &v : m_userRecipes) {
+        const QVariantMap item = v.toMap();
+        if (item.value("id").toString() == needle ||
+            QString::compare(item.value("name").toString(), needle, Qt::CaseInsensitive) == 0) {
+            return item.value("id").toString();
+        }
+    }
+
+    const QVariantList builtIns = builtInRecipes();
+    for (const QVariant &v : builtIns) {
+        const QVariantMap item = v.toMap();
+        if (item.value("id").toString() == needle ||
+            QString::compare(item.value("name").toString(), needle, Qt::CaseInsensitive) == 0) {
+            return item.value("id").toString();
+        }
+    }
+
+    // Also match English canonical starter names even when running under another locale.
+    const QString lower = needle.toLower();
+    if (lower == "clean reel (9:16)" || lower == "clean-reel")
+        return "builtin-clean-reel";
+    if (lower == "moody slow-mo" || lower == "moody-slowmo")
+        return "builtin-moody-slowmo";
+    if (lower == "crisp 1080p polish" || lower == "crisp-1080p")
+        return "builtin-crisp-1080p";
+    return {};
+}
+
+bool EditRecipes::applyByName(const QString &nameOrId, Backend *backend) const {
+    const QString id = findRecipeId(nameOrId);
+    if (id.isEmpty())
+        return false;
+    return applyToBackend(id, backend);
+}
+
 bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     if (!backend || id.isEmpty())
         return false;
@@ -276,6 +350,7 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     if (!found)
         return false;
 
+    backend->beginEditGroup();
     backend->setPlaybackSpeed(foundSettings.value("playbackSpeed").toDouble());
     backend->setSmoothSlowMo(foundSettings.value("smoothSlowMo").toString());
     backend->setAspectRatio(foundSettings.value("aspectRatio").toString());
@@ -284,6 +359,10 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     backend->setFlipHorizontal(foundSettings.value("flipHorizontal").toBool());
     backend->setRotateDegrees(foundSettings.value("rotateDegrees").toInt());
     backend->setColorPreset(foundSettings.value("colorPreset").toString());
+    backend->setColorBrightness(foundSettings.value("brightness").toDouble());
+    backend->setColorContrast(foundSettings.value("contrast").toDouble());
+    backend->setColorSaturation(foundSettings.value("saturation").toDouble());
+    backend->setColorWarmth(foundSettings.value("warmth").toDouble());
     backend->setVignette(foundSettings.value("vignette").toBool());
     backend->setEnhanceVideo(foundSettings.value("enhanceVideo").toBool());
     backend->setVideoFadeIn(foundSettings.value("videoFadeIn").toBool());
@@ -291,6 +370,9 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     backend->setFadeIn(foundSettings.value("fadeIn").toBool());
     backend->setFadeOut(foundSettings.value("fadeOut").toBool());
     backend->setNormalizeLoudness(foundSettings.value("normalizeLoudness").toBool());
+    backend->setCleanSpeech(foundSettings.value("cleanSpeech").toBool());
+    backend->setAutoDuck(foundSettings.value("autoDuck").toBool());
+    backend->setRemoveSilence(foundSettings.value("removeSilence").toBool());
     backend->setFreezeStartSec(foundSettings.value("freezeStartSec").toDouble());
     backend->setFreezeEndSec(foundSettings.value("freezeEndSec").toDouble());
 
@@ -299,6 +381,7 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
 
     const bool wantHw = foundSettings.value("useHardwareEncode").toBool();
     backend->setUseHardwareEncode(wantHw && backend->hwEncoderAvailable());
+    backend->endEditGroup();
 
     return true;
 }
@@ -366,7 +449,6 @@ void EditRecipes::save() const {
     root.insert("version", 1);
     root.insert("recipes", arr);
 
-    // Atomic save via QSaveFile: writes to a sibling temporary file, then renames.
     QSaveFile file(m_storagePath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return;

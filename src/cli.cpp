@@ -1,0 +1,589 @@
+#include "cli.h"
+#include "backend.h"
+#include "recipes.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <cstdio>
+
+namespace DubCli {
+
+namespace {
+
+struct ParsedCliOptions {
+    QString recipeName;
+    QString recipesFile;
+    QString outArg;
+    QString outDir;
+    QString startArg;
+    QString trimStartArg;
+    QString trimEndArg;
+    QString smoothArg;
+    bool smoothSet = false;
+    QString rampStartArg;
+    QString rampEndArg;
+    QString aspectArg;
+    bool aspectSet = false;
+    QString reframeArg;
+    bool reframeSet = false;
+    QString colorArg;
+    bool colorSet = false;
+    QString playbackModeArg;
+    bool playbackModeSet = false;
+    QString overlayTextArg;
+    QString overlayPosArg;
+    bool overlayPosSet = false;
+    QString subtitleArg;
+    QString lutArg;
+    QString formatArg;
+    bool formatSet = false;
+    QString transitionArg;
+    bool transitionSet = false;
+    QString frameTimeArg;
+    QStringList extraClips;
+
+    double origVol = 0.0;
+    bool origVolSet = false;
+    double newVol = 1.0;
+    bool newVolSet = false;
+    double speed = 1.0;
+    bool speedSet = false;
+    double rampSpeed = 0.5;
+    double reframeOffset = 0.0;
+    bool reframeOffsetSet = false;
+    double freezeStart = 0.0;
+    bool freezeStartSet = false;
+    double freezeEnd = 0.0;
+    bool freezeEndSet = false;
+    int rotateDeg = 0;
+    bool rotateSet = false;
+    int targetMb = 0;
+    bool targetMbSet = false;
+
+    double brightness = 0.0;
+    bool brightnessSet = false;
+    double contrast = 0.0;
+    bool contrastSet = false;
+    double saturation = 0.0;
+    bool saturationSet = false;
+    double warmth = 0.0;
+    bool warmthSet = false;
+
+    bool fadeIn = false;
+    bool fadeOut = false;
+    bool normalize = false;
+    bool cleanSpeech = false;
+    bool autoDuck = false;
+    bool removeSilence = false;
+    bool enhance = false;
+    bool isolateVocals = false;
+    bool flipH = false;
+    bool videoFadeIn = false;
+    bool videoFadeOut = false;
+    bool vignette = false;
+    bool stabilize = false;
+    bool hwEncode = false;
+    bool json = false;
+    bool help = false;
+
+    QStringList positionals;
+};
+
+void printUsage(FILE *stream) {
+    std::fprintf(stream,
+        "Usage:\n"
+        "  dub swap <video|latest> <audio-source> [OPTIONS]\n"
+        "  dub edit <video|latest> [audio-source] [OPTIONS]\n"
+        "  dub batch <video1> [video2 ...] --recipe <name> [--out-dir DIR] [OPTIONS]\n"
+        "  dub skill install [--dir DIR] [--json]\n"
+        "  dub open [video] [audio]\n"
+        "\n"
+        "  Recipes:\n"
+        "    --recipe NAME            Apply built-in or saved recipe before flags\n"
+        "    --recipes-file PATH      Custom recipes.json path\n"
+        "  Audio:\n"
+        "    --start TIME             Start offset in replacement audio\n"
+        "    --orig-vol 0..1          Original video audio volume (default 0 for swap, 1 for edit)\n"
+        "    --new-vol 0..1.5         Replacement audio volume (default 1)\n"
+        "    --fade-in / --fade-out   Audio fade in / out (--fade alias for --fade-out)\n"
+        "    --normalize              Loudness normalization (-14 LUFS)\n"
+        "    --clean-speech           One-click voice cleanup (highpass + afftdn + speechnorm)\n"
+        "    --auto-duck              Sidechain auto-duck music under speech\n"
+        "    --isolate-vocals         AI vocal isolation (demucs / audio-separator)\n"
+        "  Video edits:\n"
+        "    --clip FILE              Append extra clip to stitch (repeatable)\n"
+        "    --transition cut|crossfade\n"
+        "    --trim-start TIME        Trim video start\n"
+        "    --trim-end TIME          Trim video end\n"
+        "    --remove-silence         Detect & jump-cut silent pauses\n"
+        "    --enhance                Denoise, 1080p Lanczos upscale, sharpen\n"
+        "    --speed 0.25..2.0        Playback speed (default 1.0)\n"
+        "    --smooth off|blend|optical  Smooth slow-mo interpolation\n"
+        "    --ramp-start TIME --ramp-end TIME [--ramp-speed 0.25..0.75]\n"
+        "                             1-segment beat-drop slow-mo ramp\n"
+        "    --aspect original|9:16|4:5|1:1|16:9\n"
+        "    --reframe crop|blur [--reframe-offset -1..1]\n"
+        "    --flip                   Mirror horizontally\n"
+        "    --rotate 0|90|180|270    Rotate clockwise\n"
+        "    --video-fade-in / --video-fade-out\n"
+        "    --color none|warm|moody|vivid|crisp|bw\n"
+        "    --brightness -0.5..0.5   Custom brightness adjustment\n"
+        "    --contrast -0.5..0.5     Custom contrast adjustment\n"
+        "    --saturation -1..1       Custom saturation adjustment\n"
+        "    --warmth -1..1           Custom warmth/coolness adjustment\n"
+        "    --lut FILE               Apply .cube 3D LUT\n"
+        "    --vignette               Add subtle vignette\n"
+        "    --reverse / --boomerang  Reverse or forward+reverse boomerang\n"
+        "    --freeze-start 0..3 --freeze-end 0..3\n"
+        "    --stabilize              2-pass camera stabilization (vidstab)\n"
+        "    --text TEXT [--text-pos top|center|bottom]\n"
+        "    --subtitles FILE         Burn .srt or .ass subtitles\n"
+        "    --hw-encode              Use GPU H.264 encoder with libx264 fallback\n"
+        "  Output:\n"
+        "    --format mp4|target10|target16|target25|gif|audio\n"
+        "    --target-mb N            2-pass target file size in MB\n"
+        "    --gif                    Shortcut for --format gif\n"
+        "    --audio-only             Shortcut for --format audio\n"
+        "    --frame TIME             Capture single frame PNG at timestamp\n"
+        "    -o, --out FILE           Destination file path\n"
+        "    --out-dir DIR            Destination folder (for dub batch)\n"
+        "    --json                   Print JSON summary to stdout\n");
+}
+
+ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
+    ParsedCliOptions o;
+    for (int i = startIndex; i < args.size(); ++i) {
+        const QString a = args.at(i);
+        const auto nextVal = [&]() -> QString {
+            return (i + 1 < args.size()) ? args.at(++i) : QString();
+        };
+
+        if (a == "--recipe") { o.recipeName = nextVal(); }
+        else if (a == "--recipes-file") { o.recipesFile = nextVal(); }
+        else if (a == "-s" || a == "--start") { o.startArg = nextVal(); }
+        else if (a == "-o" || a == "--out") { o.outArg = nextVal(); }
+        else if (a == "--out-dir") { o.outDir = nextVal(); }
+        else if (a == "--orig-vol") { o.origVol = nextVal().toDouble(); o.origVolSet = true; }
+        else if (a == "--new-vol") { o.newVol = nextVal().toDouble(); o.newVolSet = true; }
+        else if (a == "--trim-start") { o.trimStartArg = nextVal(); }
+        else if (a == "--trim-end") { o.trimEndArg = nextVal(); }
+        else if (a == "--clip") { o.extraClips << nextVal(); }
+        else if (a == "--transition") { o.transitionArg = nextVal(); o.transitionSet = true; }
+        else if (a == "--speed") { o.speed = nextVal().toDouble(); o.speedSet = true; }
+        else if (a == "--smooth") { o.smoothArg = nextVal(); o.smoothSet = true; }
+        else if (a == "--ramp-start") { o.rampStartArg = nextVal(); }
+        else if (a == "--ramp-end") { o.rampEndArg = nextVal(); }
+        else if (a == "--ramp-speed") { o.rampSpeed = nextVal().toDouble(); }
+        else if (a == "--aspect") { o.aspectArg = nextVal(); o.aspectSet = true; }
+        else if (a == "--reframe") { o.reframeArg = nextVal(); o.reframeSet = true; }
+        else if (a == "--reframe-offset") { o.reframeOffset = nextVal().toDouble(); o.reframeOffsetSet = true; }
+        else if (a == "--flip") { o.flipH = true; }
+        else if (a == "--rotate") { o.rotateDeg = nextVal().toInt(); o.rotateSet = true; }
+        else if (a == "--video-fade-in") { o.videoFadeIn = true; }
+        else if (a == "--video-fade-out") { o.videoFadeOut = true; }
+        else if (a == "--color") { o.colorArg = nextVal(); o.colorSet = true; }
+        else if (a == "--brightness") { o.brightness = nextVal().toDouble(); o.brightnessSet = true; }
+        else if (a == "--contrast") { o.contrast = nextVal().toDouble(); o.contrastSet = true; }
+        else if (a == "--saturation") { o.saturation = nextVal().toDouble(); o.saturationSet = true; }
+        else if (a == "--warmth") { o.warmth = nextVal().toDouble(); o.warmthSet = true; }
+        else if (a == "--lut") { o.lutArg = nextVal(); }
+        else if (a == "--vignette") { o.vignette = true; }
+        else if (a == "--reverse") { o.playbackModeArg = "reverse"; o.playbackModeSet = true; }
+        else if (a == "--boomerang") { o.playbackModeArg = "boomerang"; o.playbackModeSet = true; }
+        else if (a == "--freeze-start") { o.freezeStart = nextVal().toDouble(); o.freezeStartSet = true; }
+        else if (a == "--freeze-end") { o.freezeEnd = nextVal().toDouble(); o.freezeEndSet = true; }
+        else if (a == "--stabilize") { o.stabilize = true; }
+        else if (a == "--text") { o.overlayTextArg = nextVal(); }
+        else if (a == "--text-pos") { o.overlayPosArg = nextVal(); o.overlayPosSet = true; }
+        else if (a == "--subtitles") { o.subtitleArg = nextVal(); }
+        else if (a == "--hw-encode") { o.hwEncode = true; }
+        else if (a == "--fade-in") { o.fadeIn = true; }
+        else if (a == "--fade" || a == "--fade-out") { o.fadeOut = true; }
+        else if (a == "--normalize") { o.normalize = true; }
+        else if (a == "--clean-speech") { o.cleanSpeech = true; }
+        else if (a == "--auto-duck") { o.autoDuck = true; }
+        else if (a == "--remove-silence") { o.removeSilence = true; }
+        else if (a == "--enhance") { o.enhance = true; }
+        else if (a == "--isolate-vocals") { o.isolateVocals = true; }
+        else if (a == "--format") { o.formatArg = nextVal(); o.formatSet = true; }
+        else if (a == "--target-mb") { o.targetMb = nextVal().toInt(); o.targetMbSet = true; }
+        else if (a == "--gif") { o.formatArg = "gif"; o.formatSet = true; }
+        else if (a == "--audio-only") { o.formatArg = "audio"; o.formatSet = true; }
+        else if (a == "--frame") { o.frameTimeArg = nextVal(); }
+        else if (a == "--json") { o.json = true; }
+        else if (a == "-h" || a == "--help") { o.help = true; }
+        else { o.positionals << a; }
+    }
+    return o;
+}
+
+bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &videoArg,
+                                 const QString &audioArg, Backend &backend,
+                                 const EditRecipes &recipes, QString *errorOut) {
+    if (videoArg == "latest") {
+        backend.loadLatestDownload();
+        if (!backend.hasVideo()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    } else if (!backend.setVideoPath(videoArg)) {
+        if (errorOut) *errorOut = backend.errorText();
+        return false;
+    }
+
+    for (const QString &extra : o.extraClips) {
+        if (!backend.addClip(extra)) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    }
+    if (o.transitionSet)
+        backend.setClipTransition(o.transitionArg);
+
+    if (!audioArg.isEmpty() && !backend.setAudioPath(audioArg)) {
+        if (errorOut) *errorOut = backend.errorText();
+        return false;
+    }
+
+    // Apply named recipe FIRST so any explicit CLI flags override it cleanly.
+    if (!o.recipeName.isEmpty()) {
+        if (!recipes.applyByName(o.recipeName, &backend)) {
+            if (errorOut) *errorOut = QString("Recipe not found: %1").arg(o.recipeName);
+            return false;
+        }
+    }
+
+    if (o.origVolSet)
+        backend.setOriginalVolume(o.origVol);
+    else if (audioArg.isEmpty())
+        backend.setOriginalVolume(1.0);
+    if (o.newVolSet)
+        backend.setNewAudioVolume(o.newVol);
+
+    if (!o.startArg.isEmpty()) {
+        if (!backend.setAudioStartFromText(o.startArg)) {
+            if (errorOut) *errorOut = QString("Invalid start time: %1").arg(o.startArg);
+            return false;
+        }
+    }
+    if (!o.trimStartArg.isEmpty() || !o.trimEndArg.isEmpty()) {
+        bool okS = true, okE = true;
+        const double ts = o.trimStartArg.isEmpty() ? 0.0 : Backend::parseTime(o.trimStartArg, &okS);
+        const double te = o.trimEndArg.isEmpty() ? backend.videoDuration() : Backend::parseTime(o.trimEndArg, &okE);
+        if (!okS || !okE) {
+            if (errorOut) *errorOut = "Invalid trim range.";
+            return false;
+        }
+        backend.setVideoTrim(ts, te);
+    }
+
+    if (o.fadeIn) backend.setFadeIn(true);
+    if (o.fadeOut) backend.setFadeOut(true);
+    if (o.normalize) backend.setNormalizeLoudness(true);
+    if (o.cleanSpeech) backend.setCleanSpeech(true);
+    if (o.autoDuck) backend.setAutoDuck(true);
+    if (o.removeSilence) backend.setRemoveSilence(true);
+    if (o.enhance) backend.setEnhanceVideo(true);
+
+    if (o.speedSet) backend.setPlaybackSpeed(o.speed);
+    if (o.smoothSet) backend.setSmoothSlowMo(o.smoothArg);
+    if (!o.rampStartArg.isEmpty() && !o.rampEndArg.isEmpty()) {
+        bool okRS = false, okRE = false;
+        const double rs = Backend::parseTime(o.rampStartArg, &okRS);
+        const double re = Backend::parseTime(o.rampEndArg, &okRE);
+        if (!okRS || !okRE || re <= rs) {
+            if (errorOut) *errorOut = "Invalid speed ramp range.";
+            return false;
+        }
+        backend.setSpeedRampEnabled(true);
+        backend.setRampRange(rs, re);
+        backend.setRampSpeed(o.rampSpeed);
+    }
+    if (o.aspectSet) backend.setAspectRatio(o.aspectArg);
+    if (o.reframeSet) backend.setReframeMode(o.reframeArg);
+    if (o.reframeOffsetSet) backend.setReframeOffset(o.reframeOffset);
+    if (o.flipH) backend.setFlipHorizontal(true);
+    if (o.rotateSet) backend.setRotateDegrees(o.rotateDeg);
+    if (o.videoFadeIn) backend.setVideoFadeIn(true);
+    if (o.videoFadeOut) backend.setVideoFadeOut(true);
+    if (o.colorSet) backend.setColorPreset(o.colorArg);
+    if (o.brightnessSet) backend.setColorBrightness(o.brightness);
+    if (o.contrastSet) backend.setColorContrast(o.contrast);
+    if (o.saturationSet) backend.setColorSaturation(o.saturation);
+    if (o.warmthSet) backend.setColorWarmth(o.warmth);
+    if (!o.lutArg.isEmpty()) {
+        backend.setLutPath(o.lutArg);
+        if (backend.lutPath().isEmpty()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    }
+    if (o.vignette) backend.setVignette(true);
+    if (o.playbackModeSet) backend.setPlaybackMode(o.playbackModeArg);
+    if (o.freezeStartSet) backend.setFreezeStartSec(o.freezeStart);
+    if (o.freezeEndSet) backend.setFreezeEndSec(o.freezeEnd);
+    if (o.stabilize) {
+        backend.setStabilizeVideo(true);
+        if (!backend.stabilizeVideo()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    }
+    if (!o.overlayTextArg.isEmpty()) {
+        backend.setOverlayText(o.overlayTextArg);
+        if (o.overlayPosSet)
+            backend.setOverlayPosition(o.overlayPosArg);
+    }
+    if (!o.subtitleArg.isEmpty()) {
+        backend.setSubtitlePath(o.subtitleArg);
+        if (backend.subtitlePath().isEmpty()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    }
+    if (o.hwEncode) backend.setUseHardwareEncode(true);
+    if (o.formatSet) backend.setExportFormat(o.formatArg);
+    if (o.targetMbSet) backend.setTargetSizeMb(o.targetMb);
+
+    if (o.isolateVocals) {
+        backend.setIsolateVocals(true);
+        if (!backend.isolateVocals()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+    }
+    return true;
+}
+
+int runSkillCmd(const QStringList &args) {
+    if (args.size() < 3 || args.at(2) != "install") {
+        std::fprintf(stderr, "Usage: dub skill install [--dir DIR] [--json]\n");
+        return 1;
+    }
+    QString customDir;
+    bool json = false;
+    for (int i = 3; i < args.size(); ++i) {
+        if (args.at(i) == "--dir" && i + 1 < args.size())
+            customDir = args.at(++i);
+        else if (args.at(i) == "--json")
+            json = true;
+    }
+
+    QString installedPath;
+    QString err;
+    if (!installBundledSkill(customDir, &installedPath, &err)) {
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        return 1;
+    }
+
+    if (json) {
+        QJsonObject obj;
+        obj.insert("skill", "dub");
+        obj.insert("path", installedPath);
+        std::fprintf(stdout, "%s\n", QJsonDocument(obj).toJson(QJsonDocument::Compact).constData());
+    } else {
+        std::fprintf(stdout, "Installed Dub skill to %s\n", installedPath.toUtf8().constData());
+    }
+    return 0;
+}
+
+int runBatchCmd(const QStringList &args) {
+    const ParsedCliOptions o = parseOptions(args, 2);
+    if (o.help) {
+        printUsage(stdout);
+        return 0;
+    }
+    if (o.positionals.isEmpty()) {
+        std::fprintf(stderr, "Usage: dub batch <video1> [video2 ...] --recipe <name> [--out-dir DIR] [--json]\n");
+        return 1;
+    }
+
+    EditRecipes recipes(o.recipesFile);
+    if (!o.recipeName.isEmpty() && recipes.findRecipeId(o.recipeName).isEmpty()) {
+        std::fprintf(stderr, "Recipe not found: %s\n", o.recipeName.toUtf8().constData());
+        return 1;
+    }
+
+    if (!o.outDir.isEmpty())
+        QDir().mkpath(o.outDir);
+
+    QJsonArray results;
+    bool allOk = true;
+    for (const QString &file : o.positionals) {
+        Backend backend;
+        QString err;
+        if (!applyParsedOptionsToBackend(o, file, {}, backend, recipes, &err)) {
+            std::fprintf(stderr, "%s: %s\n", file.toUtf8().constData(), err.toUtf8().constData());
+            allOk = false;
+            continue;
+        }
+
+        QString dest = Backend::defaultOutputPath(backend.videoPath(), backend.hasAudio(),
+                                                  backend.exportFormat(), backend.targetSizeMb());
+        if (!o.outDir.isEmpty())
+            dest = QDir(o.outDir).filePath(QFileInfo(dest).fileName());
+
+        if (!backend.exportToSync(dest, &err)) {
+            std::fprintf(stderr, "%s: %s\n", file.toUtf8().constData(), err.toUtf8().constData());
+            allOk = false;
+            continue;
+        }
+
+        QJsonObject item;
+        item.insert("video", backend.videoPath());
+        item.insert("output", backend.outputPath());
+        item.insert("duration", backend.effectiveDuration());
+        results.append(item);
+        if (!o.json)
+            std::fprintf(stdout, "%s\n", backend.outputPath().toUtf8().constData());
+    }
+
+    if (o.json) {
+        QJsonObject root;
+        root.insert("recipe", o.recipeName);
+        root.insert("count", results.size());
+        root.insert("ok", allOk);
+        root.insert("outputs", results);
+        std::fprintf(stdout, "%s\n", QJsonDocument(root).toJson(QJsonDocument::Compact).constData());
+    }
+    return allOk ? 0 : 1;
+}
+
+int runSingleCmd(const QStringList &args, bool editMode) {
+    const ParsedCliOptions o = parseOptions(args, 2);
+    if (o.help) {
+        printUsage(stdout);
+        return 0;
+    }
+    if (o.positionals.isEmpty() || (!editMode && o.positionals.size() < 2)) {
+        printUsage(stderr);
+        return 1;
+    }
+
+    const QString videoArg = o.positionals.at(0);
+    const QString audioArg = (o.positionals.size() >= 2) ? o.positionals.at(1) : QString();
+
+    Backend backend;
+    EditRecipes recipes(o.recipesFile);
+    QString err;
+    if (!applyParsedOptionsToBackend(o, videoArg, audioArg, backend, recipes, &err)) {
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        return 1;
+    }
+
+    // Frame PNG capture mode
+    if (!o.frameTimeArg.isEmpty()) {
+        bool okT = false;
+        const double ts = Backend::parseTime(o.frameTimeArg, &okT);
+        if (!okT) {
+            std::fprintf(stderr, "Invalid frame timestamp: %s\n", o.frameTimeArg.toUtf8().constData());
+            return 1;
+        }
+        if (!backend.saveCurrentFrame(ts, o.outArg)) {
+            std::fprintf(stderr, "%s\n", backend.errorText().toUtf8().constData());
+            return 1;
+        }
+        if (o.json) {
+            QJsonObject obj;
+            obj.insert("video", backend.videoPath());
+            obj.insert("timestamp", ts);
+            obj.insert("output", backend.outputPath());
+            std::fprintf(stdout, "%s\n", QJsonDocument(obj).toJson(QJsonDocument::Compact).constData());
+        } else {
+            std::fprintf(stdout, "%s\n", backend.outputPath().toUtf8().constData());
+        }
+        return 0;
+    }
+
+    const QString dest = o.outArg.isEmpty()
+        ? Backend::defaultOutputPath(backend.videoPath(), backend.hasAudio(),
+                                     backend.exportFormat(), backend.targetSizeMb())
+        : o.outArg;
+
+    if (!backend.exportToSync(dest, &err)) {
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        return 1;
+    }
+
+    if (o.json) {
+        QJsonObject obj;
+        obj.insert("video", backend.videoPath());
+        obj.insert("audio", backend.audioPath());
+        obj.insert("audioStart", backend.audioStart());
+        obj.insert("duration", backend.effectiveDuration());
+        obj.insert("format", backend.exportFormat());
+        obj.insert("losslessVideo", backend.losslessVideo());
+        obj.insert("hwEncoder", backend.useHardwareEncode() ? backend.hwEncoderName() : QString("libx264"));
+        obj.insert("output", backend.outputPath());
+        if (!o.recipeName.isEmpty())
+            obj.insert("recipe", o.recipeName);
+        std::fprintf(stdout, "%s\n", QJsonDocument(obj).toJson(QJsonDocument::Compact).constData());
+    } else {
+        std::fprintf(stdout, "%s\n", backend.outputPath().toUtf8().constData());
+    }
+    return 0;
+}
+
+} // namespace
+
+bool installBundledSkill(const QString &targetBaseDir, QString *installedPathOut, QString *errorOut) {
+    QFile res(":/skill/SKILL.md");
+    if (!res.open(QIODevice::ReadOnly)) {
+        if (errorOut) *errorOut = "Bundled skill resource (:/skill/SKILL.md) not found.";
+        return false;
+    }
+    const QByteArray data = res.readAll();
+
+    const QString base = targetBaseDir.isEmpty()
+        ? (QDir::homePath() + "/.agents/skills")
+        : targetBaseDir;
+    const QString skillDir = QDir(base).filePath("dub");
+    if (!QDir().mkpath(skillDir)) {
+        if (errorOut) *errorOut = QString("Could not create skill directory: %1").arg(skillDir);
+        return false;
+    }
+
+    const QString destPath = QDir(skillDir).filePath("SKILL.md");
+    QSaveFile out(destPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (errorOut) *errorOut = QString("Could not write skill file: %1").arg(destPath);
+        return false;
+    }
+    out.write(data);
+    if (!out.commit()) {
+        if (errorOut) *errorOut = QString("Could not commit skill file: %1").arg(destPath);
+        return false;
+    }
+    if (installedPathOut)
+        *installedPathOut = destPath;
+    return true;
+}
+
+int run(const QStringList &arguments) {
+    if (arguments.size() < 2) {
+        printUsage(stderr);
+        return 1;
+    }
+    const QString subcmd = arguments.at(1);
+    if (subcmd == "swap")
+        return runSingleCmd(arguments, false);
+    if (subcmd == "edit")
+        return runSingleCmd(arguments, true);
+    if (subcmd == "batch")
+        return runBatchCmd(arguments);
+    if (subcmd == "skill")
+        return runSkillCmd(arguments);
+    if (subcmd == "-h" || subcmd == "--help" || subcmd == "help") {
+        printUsage(stdout);
+        return 0;
+    }
+    printUsage(stderr);
+    return 1;
+}
+
+} // namespace DubCli

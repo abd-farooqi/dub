@@ -698,6 +698,202 @@ Item {
                                 }
                             }
 
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: "#20202a"
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    text: qsTr("Fine-tune color")
+                                    font.pixelSize: 11
+                                    color: "#b4b4be"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Button {
+                                    text: qsTr("Reset")
+                                    flat: true
+                                    visible: Math.abs(backend.colorBrightness) > 0.005 ||
+                                             Math.abs(backend.colorContrast) > 0.005 ||
+                                             Math.abs(backend.colorSaturation) > 0.005 ||
+                                             Math.abs(backend.colorWarmth) > 0.005 ||
+                                             backend.lutPath !== ""
+                                    implicitHeight: 24
+                                    leftPadding: 6
+                                    rightPadding: 6
+                                    enabled: !backend.exporting
+                                    onClicked: backend.resetColorAdjustments()
+                                }
+                            }
+
+                            // Brightness (-0.5..+0.5)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.preferredWidth: 74
+                                    text: qsTr("Brightness")
+                                    font.pixelSize: 11
+                                    color: "#b4b4be"
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 24
+                                    from: -0.5
+                                    to: 0.5
+                                    stepSize: 0.02
+                                    value: backend.colorBrightness
+                                    enabled: !backend.exporting
+                                    onMoved: backend.colorBrightness = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 40
+                                    horizontalAlignment: Text.AlignRight
+                                    text: {
+                                        var v = Math.round(backend.colorBrightness * 100)
+                                        return (v > 0 ? "+" : "") + v
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: Math.abs(backend.colorBrightness) > 0.005 ? theme.accent : "#8e8e98"
+                                }
+                            }
+
+                            // Contrast (-0.5..+0.5)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.preferredWidth: 74
+                                    text: qsTr("Contrast")
+                                    font.pixelSize: 11
+                                    color: "#b4b4be"
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 24
+                                    from: -0.5
+                                    to: 0.5
+                                    stepSize: 0.02
+                                    value: backend.colorContrast
+                                    enabled: !backend.exporting
+                                    onMoved: backend.colorContrast = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 40
+                                    horizontalAlignment: Text.AlignRight
+                                    text: {
+                                        var v = Math.round(backend.colorContrast * 100)
+                                        return (v > 0 ? "+" : "") + v
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: Math.abs(backend.colorContrast) > 0.005 ? theme.accent : "#8e8e98"
+                                }
+                            }
+
+                            // Saturation (-1.0..+1.0)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.preferredWidth: 74
+                                    text: qsTr("Saturation")
+                                    font.pixelSize: 11
+                                    color: "#b4b4be"
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 24
+                                    from: -1.0
+                                    to: 1.0
+                                    stepSize: 0.04
+                                    value: backend.colorSaturation
+                                    enabled: !backend.exporting
+                                    onMoved: backend.colorSaturation = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 40
+                                    horizontalAlignment: Text.AlignRight
+                                    text: {
+                                        var v = Math.round(backend.colorSaturation * 100)
+                                        return (v > 0 ? "+" : "") + v
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: Math.abs(backend.colorSaturation) > 0.005 ? theme.accent : "#8e8e98"
+                                }
+                            }
+
+                            // Warmth (-1.0..+1.0)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    Layout.preferredWidth: 74
+                                    text: qsTr("Warmth")
+                                    font.pixelSize: 11
+                                    color: "#b4b4be"
+                                }
+                                Slider {
+                                    Layout.fillWidth: true
+                                    implicitHeight: 24
+                                    from: -1.0
+                                    to: 1.0
+                                    stepSize: 0.04
+                                    value: backend.colorWarmth
+                                    enabled: !backend.exporting
+                                    onMoved: backend.colorWarmth = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 40
+                                    horizontalAlignment: Text.AlignRight
+                                    text: {
+                                        var v = Math.round(backend.colorWarmth * 100)
+                                        return (v > 0 ? "+" : "") + v
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: Math.abs(backend.colorWarmth) > 0.005 ? theme.accent : "#8e8e98"
+                                }
+                            }
+
+                            // Optional .cube 3D LUT picker
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                PillButton {
+                                    text: backend.lutPath === ""
+                                        ? qsTr("Load .cube LUT…")
+                                        : qsTr("Change LUT…")
+                                    active: backend.lutPath !== ""
+                                    enabled: !backend.exporting
+                                    onClicked: backend.pickLut()
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: backend.lutPath !== ""
+                                    text: backend.lutName
+                                    font.pixelSize: 11
+                                    color: "#d6d6de"
+                                    elide: Text.ElideMiddle
+                                }
+
+                                Button {
+                                    text: "×"
+                                    flat: true
+                                    visible: backend.lutPath !== ""
+                                    implicitWidth: 26
+                                    implicitHeight: 26
+                                    enabled: !backend.exporting
+                                    onClicked: backend.clearLut()
+                                }
+                            }
+
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 8
@@ -913,6 +1109,81 @@ Item {
                         }
                     }
 
+                    // SILENCE JUMP-CUT & SMART VOICE POLISH
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: speechCol.implicitHeight + 22
+                        radius: theme.radius
+                        color: "#101014"
+                        border.color: "#25252e"
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: speechCol
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+
+                            Label {
+                                text: qsTr("SILENCE & VOICE POLISH")
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                font.letterSpacing: 0.8
+                                color: "#8e8e98"
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                CheckBox {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Remove silences (Auto Jump-Cut)")
+                                    checked: backend.removeSilence
+                                    enabled: !backend.exporting && (!backend.hasVideo || backend.videoHasAudio)
+                                    implicitHeight: 28
+                                    font.pixelSize: 12
+                                    Material.roundedScale: theme.radius
+                                    onToggled: backend.removeSilence = checked
+                                }
+
+                                PillButton {
+                                    text: backend.detectingSilence ? qsTr("Scanning…") : qsTr("Scan")
+                                    active: backend.detectingSilence
+                                    enabled: !backend.exporting && !backend.detectingSilence && backend.hasVideo && backend.videoHasAudio
+                                    onClicked: backend.detectSilence()
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: backend.silenceAnalyzed || backend.detectingSilence
+                                text: {
+                                    var _ = translator.language
+                                    if (backend.detectingSilence)
+                                        return qsTr("Scanning audio for silent pauses…")
+                                    if (backend.silencePauseCount > 0)
+                                        return qsTr("Found %n pause(s) — cuts %1s", "", backend.silencePauseCount)
+                                            .arg(backend.silenceSavedSec.toLocaleString(Qt.locale(), 'f', 1))
+                                    return qsTr("No long silences detected")
+                                }
+                                font.pixelSize: 11
+                                color: backend.silencePauseCount > 0 ? theme.accent : "#8e8e98"
+                            }
+
+                            CheckBox {
+                                Layout.fillWidth: true
+                                text: qsTr("Clean speech (Voice cleanup)")
+                                checked: backend.cleanSpeech
+                                enabled: !backend.exporting
+                                implicitHeight: 28
+                                font.pixelSize: 12
+                                Material.roundedScale: theme.radius
+                                onToggled: backend.cleanSpeech = checked
+                            }
+                        }
+                    }
+
                     // 9. QUICK TEXT OVERLAY & SUBTITLE BURN-IN
                     Rectangle {
                         Layout.fillWidth: true
@@ -978,7 +1249,7 @@ Item {
                                 }
                             }
 
-                            RowLayout {
+                            Flow {
                                 Layout.fillWidth: true
                                 spacing: 6
 
@@ -987,13 +1258,35 @@ Item {
                                         ? qsTr("Burn .srt / .ass…")
                                         : qsTr("Change Subtitles…")
                                     active: backend.subtitlePath !== ""
-                                    enabled: !backend.exporting
+                                    enabled: !backend.exporting && !backend.transcribing
                                     onClicked: backend.pickSubtitle()
                                 }
 
+                                PillButton {
+                                    text: backend.transcribing ? qsTr("Cancel Captions") : qsTr("Auto-Captions")
+                                    active: backend.transcribing
+                                    enabled: !backend.exporting && backend.hasVideo && backend.videoHasAudio &&
+                                             (backend.whisperAvailable || backend.transcribing)
+                                    onClicked: {
+                                        if (backend.transcribing)
+                                            backend.cancelAutoCaptions()
+                                        else
+                                            backend.generateAutoCaptions()
+                                    }
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: backend.whisperAvailable
+                                        ? qsTr("Transcribe speech locally using %1").arg(backend.whisperTool)
+                                        : qsTr("Requires whisper-cli, whisper, or faster-whisper")
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: backend.subtitlePath !== ""
+                                spacing: 6
+
                                 Label {
                                     Layout.fillWidth: true
-                                    visible: backend.subtitlePath !== ""
                                     text: backend.subtitleName
                                     font.pixelSize: 11
                                     color: "#d6d6de"
@@ -1003,12 +1296,21 @@ Item {
                                 Button {
                                     text: "×"
                                     flat: true
-                                    visible: backend.subtitlePath !== ""
                                     implicitWidth: 26
                                     implicitHeight: 26
                                     enabled: !backend.exporting
                                     onClicked: backend.clearSubtitle()
                                 }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: !backend.whisperAvailable
+                                text: qsTr("Auto-captions: install with uv tool install openai-whisper")
+                                font.pixelSize: 10
+                                font.family: "monospace"
+                                color: "#7f7f8c"
+                                wrapMode: Text.WordWrap
                             }
                         }
                     }

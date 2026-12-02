@@ -33,11 +33,16 @@ Rectangle {
     property string reframeMode: "crop"
     property real reframeOffset: 0.0
     property string colorPreset: "none"
+    property real colorBrightness: 0.0
+    property real colorContrast: 0.0
+    property real colorSaturation: 0.0
+    property real colorWarmth: 0.0
     property bool vignette: false
     property bool videoFadeIn: false
     property bool videoFadeOut: false
     property string overlayText: ""
     property string overlayPosition: "bottom"
+    property bool safeZonesVisible: false
 
     property alias videoOutput: liveVideoOutput
 
@@ -49,7 +54,11 @@ Rectangle {
 
     readonly property bool showingRenderedPreview: root.previewCacheReady && !root.compareOriginal && !root.maskMode
     readonly property bool liveEditsActive: !root.maskMode && !root.compareOriginal && !root.showingRenderedPreview
-    readonly property bool hasColorEffect: root.colorPreset !== "none" && root.colorPreset !== ""
+    readonly property bool hasColorEffect: (root.colorPreset !== "none" && root.colorPreset !== "") ||
+                                           Math.abs(root.colorBrightness) > 0.005 ||
+                                           Math.abs(root.colorContrast) > 0.005 ||
+                                           Math.abs(root.colorSaturation) > 0.005 ||
+                                           Math.abs(root.colorWarmth) > 0.005
     readonly property bool canDragReframe: root.liveEditsActive && root.aspectRatio !== "original" && root.reframeMode === "crop"
 
     radius: Math.min(6, theme.radius)
@@ -179,22 +188,55 @@ Rectangle {
         return alpha
     }
 
-    // Color preset parameters tuned to closely match FFmpeg's colorPresetFilter.
+    // Composes color preset parameters with custom fine-tuning sliders to match FFmpeg eq + colorbalance.
     readonly property var colorParams: {
+        var base = { brightness: 0.0, contrast: 0.0, saturation: 0.0, colorization: 0.0, tint: "#ffffff" }
         switch (root.colorPreset) {
         case "warm":
-            return { brightness: 0.03, contrast: 0.05, saturation: 0.14, colorization: 0.14, tint: "#ffb86c" }
+            base = { brightness: 0.03, contrast: 0.05, saturation: 0.14, colorization: 0.14, tint: "#ffb86c" }
+            break
         case "moody":
-            return { brightness: -0.07, contrast: 0.16, saturation: -0.24, colorization: 0.16, tint: "#4a78a8" }
+            base = { brightness: -0.07, contrast: 0.16, saturation: -0.24, colorization: 0.16, tint: "#4a78a8" }
+            break
         case "vivid":
-            return { brightness: 0.04, contrast: 0.12, saturation: 0.36, colorization: 0.0, tint: "#ffffff" }
+            base = { brightness: 0.04, contrast: 0.12, saturation: 0.36, colorization: 0.0, tint: "#ffffff" }
+            break
         case "crisp":
-            return { brightness: 0.02, contrast: 0.16, saturation: 0.08, colorization: 0.0, tint: "#ffffff" }
+            base = { brightness: 0.02, contrast: 0.16, saturation: 0.08, colorization: 0.0, tint: "#ffffff" }
+            break
         case "bw":
-            return { brightness: 0.0, contrast: 0.18, saturation: -1.0, colorization: 0.0, tint: "#ffffff" }
-        default:
-            return { brightness: 0.0, contrast: 0.0, saturation: 0.0, colorization: 0.0, tint: "#ffffff" }
+            base = { brightness: 0.0, contrast: 0.18, saturation: -1.0, colorization: 0.0, tint: "#ffffff" }
+            break
         }
+        var b = Math.max(-0.9, Math.min(0.9, base.brightness + root.colorBrightness))
+        var c = Math.max(-0.9, Math.min(0.9, base.contrast + root.colorContrast))
+        var s = root.colorPreset === "bw"
+            ? -1.0
+            : Math.max(-1.0, Math.min(1.0, base.saturation + root.colorSaturation))
+        var col = base.colorization
+        var tint = base.tint
+        if (Math.abs(root.colorWarmth) > 0.005) {
+            var warmAmt = Math.min(0.32, Math.abs(root.colorWarmth) * 0.28)
+            if (col < 0.01) {
+                col = warmAmt
+                tint = root.colorWarmth > 0 ? "#ffb86c" : "#5ca4ff"
+            } else {
+                var sameWarm = (root.colorPreset === "warm" && root.colorWarmth > 0) ||
+                               (root.colorPreset === "moody" && root.colorWarmth < 0)
+                if (sameWarm) {
+                    col = Math.min(0.38, col + warmAmt)
+                } else {
+                    var diff = warmAmt - col
+                    if (diff > 0) {
+                        col = diff
+                        tint = root.colorWarmth > 0 ? "#ffb86c" : "#5ca4ff"
+                    } else {
+                        col = Math.max(0.0, col - warmAmt)
+                    }
+                }
+            }
+        }
+        return { brightness: b, contrast: c, saturation: s, colorization: col, tint: tint }
     }
 
     Item {
@@ -436,6 +478,74 @@ Rectangle {
                     wrapMode: Text.WordWrap
                     maximumLineCount: 3
                     elide: Text.ElideRight
+                }
+            }
+
+            // Safe-Zone Guides overlay for 9:16 Reels / TikTok / Shorts (and proportional portrait/landscape guides)
+            Canvas {
+                id: safeZoneCanvas
+                anchors.fill: parent
+                visible: root.liveEditsActive && root.safeZonesVisible
+                z: 4
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    if (width < 20 || height < 20) return
+
+                    var portrait = height >= width
+                    var topH = portrait ? height * 0.12 : height * 0.08
+                    var botH = portrait ? height * 0.22 : height * 0.12
+                    var rightW = portrait ? width * 0.17 : width * 0.06
+                    var leftW = portrait ? width * 0.04 : width * 0.06
+
+                    // Translucent dead-zone shading
+                    ctx.fillStyle = "rgba(239, 68, 68, 0.22)"
+                    // Top header UI bar
+                    ctx.fillRect(0, 0, width, topH)
+                    // Bottom caption & audio ticker bar
+                    ctx.fillRect(0, height - botH, width, botH)
+                    // Right action column (Like / Comment / Share icons on Reels / TikTok / Shorts)
+                    if (portrait) {
+                        var actTop = height * 0.42
+                        var actBot = height - botH
+                        ctx.fillRect(width - rightW, actTop, rightW, Math.max(0, actBot - actTop))
+                    }
+
+                    // Crisp dashed inner safe-area frame
+                    ctx.save()
+                    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)"
+                    ctx.lineWidth = 1
+                    ctx.setLineDash([4, 4])
+                    var safeX = leftW
+                    var safeY = topH
+                    var safeW = Math.max(10, width - leftW - rightW)
+                    var safeH = Math.max(10, height - topH - botH)
+                    ctx.strokeRect(safeX + 0.5, safeY + 0.5, safeW - 1, safeH - 1)
+                    ctx.restore()
+
+                    // Subtle zone labels
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.80)"
+                    ctx.font = "600 9px sans-serif"
+                    if (topH >= 16) {
+                        if (root.aspectRatio !== "original") {
+                            ctx.textAlign = "left"
+                            ctx.fillText(qsTr("TOP UI"), leftW + 4, topH * 0.62)
+                        } else {
+                            ctx.textAlign = "center"
+                            ctx.fillText(qsTr("TOP UI"), width * 0.5, topH * 0.62)
+                        }
+                    }
+                    if (botH >= 20) {
+                        ctx.textAlign = "center"
+                        ctx.fillText(qsTr("CAPTIONS / AUDIO"), width * 0.5, height - botH * 0.42)
+                    }
+                }
+                Connections {
+                    target: translator
+                    function onChanged() { safeZoneCanvas.requestPaint() }
                 }
             }
 

@@ -7,5 +7,6 @@
         <file alias="EditDrawer.qml">EditDrawer.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
+        <file alias="skill/SKILL.md">skill/SKILL.md</file>
     </qresource>
 </RCC>

@@ -22,6 +22,8 @@ public:
 
     Q_INVOKABLE QString saveFromBackend(const QString &name, Backend *backend);
     Q_INVOKABLE bool applyToBackend(const QString &id, Backend *backend) const;
+    Q_INVOKABLE bool applyByName(const QString &nameOrId, Backend *backend) const;
+    Q_INVOKABLE QString findRecipeId(const QString &nameOrId) const;
     Q_INVOKABLE bool deleteRecipe(const QString &id);
 
 signals:
