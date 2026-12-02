@@ -6,7 +6,7 @@ Native Omarchy desktop studio (C++ / Qt Quick) for video editing, **Photo-to-Edi
 
 ## Features
 
-- **Docked Editor Studio UI:** Calm 60/40 workspace with a generous live preview canvas, scrubbable playhead timeline (trim span, cyan FX ranges, beat ticks, amber SFX markers), click-to-seek media filmstrip, and an always-visible 6-tab inspector (`Recipes`, `Audio`, `Color`, `FX`, `Motion`, `Text`) with active-edit dots. Drag any audio track onto the inspector (or press `A` / pick from Library `S`) to load it and jump straight to the `Audio` tab.
+- **Guided Quick Start & Built-in Interactive Example:** Opens with 3 clear task cards (**Swap Video Audio**, **Photo Montage to Music**, **Quick Video Edit**), a 1-click **Try Built-in Example** demo project (generates sample photos + rhythmic beat track offline), a live **3-step progress coach bar** (`1. Media → 2. Audio & Style → 3. Preview & Export`), an in-app **Guide (`F1`)** walkthrough, and a decluttered 60/40 Studio with collapsible `Tools ▾` and a docked 6-tab Inspector (`Presets`, `Audio`, `Color`, `FX`, `Motion`, `Text`).
 - **Photo-to-Edit Montage Mode, BPM & Beat-Sync:** Drop or multi-select 10–30+ photos (`.jpg`, `.png`, `.webp`, `.bmp`, `.tif`) and/or videos at once (`+ Photos` / `+ Clip`), hit **Sync to Beat** to estimate BPM and align cuts to every `1×`, `2×`, or `4×` beat, or pick 1-click tempo presets (`0.3s Fast`–`2.5s Story`) with per-photo duration chips and click-to-seek clip tiles.
 - **Viral Edit Transitions, Smoothstep Photo Motion & SFX:** 8 `xfade` transitions (`Hard Cut`, `Crossfade`, `Flash`, `Dip Black`, `Zoom`, `Whip Left`, `Whip Right`, `Glitch`), smoothstep-eased still photo motion (`Ken Burns`, `Zoom Punch`, `Alt Pan`), beat-locked `Beat Pulse` & `Handheld Shake`, built-in synthesized **Transition SFX** (`Whoosh`, `Bass Drop`, `Flash Pop`, `Shutter`, `Riser`, or custom file), and **Timed SFX Hits** at exact playhead seconds.
 - **12 Cinematic Color Looks, Fine Sliders & `.cube` 3D LUTs:** Real-time 60fps preview of 12 color presets (`Warm`, `Moody`, `Vivid`, `Crisp`, `B&W`, `Teal & Orange`, `Vintage`, `Cyberpunk`, `Noir`, `Sepia`, `Pastel`, `Golden Hour`), fine-tuning sliders (`Brightness`, `Contrast`, `Saturation`, `Warmth`, `Exposure`, `Sharpness / Soft Focus`), radial `Vignette`, and `.cube` **3D LUT** (`lut3d`).
@@ -34,7 +34,7 @@ Native Omarchy desktop studio (C++ / Qt Quick) for video editing, **Photo-to-Edi
 | `[` / `]` | Nudge audio start by −1s / +1s (`Shift` for ±5s) |
 | `M` | Toggle logo / caption mask drawing mode |
 | `F` | Draw pixel region & second range for targeted FX |
-| `E` / `Shift+E` | Cycle studio inspector tabs (`Recipes`, `Audio`, `Color`, `FX`, `Motion`, `Text`) |
+| `E` / `Shift+E` | Cycle studio inspector tabs (`Presets`, `Audio`, `Color`, `FX`, `Motion`, `Text`) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Global undo / redo across all edits |
 | `B` | Bookmark current audio & start timestamp |
 | `S` | Toggle saved audio library drawer |
@@ -42,6 +42,7 @@ Native Omarchy desktop studio (C++ / Qt Quick) for video editing, **Photo-to-Edi
 | `Ctrl+S` | Save output to a custom location |
 | `O` | Open exported output |
 | `R` | Reset workspace |
+| `F1` | Toggle step-by-step quick start guide |
 | `?` | Toggle shortcut guide |
 | `Q` | Quit |
 

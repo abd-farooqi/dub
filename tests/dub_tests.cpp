@@ -1941,6 +1941,15 @@ private slots:
         QCOMPARE(backend.beatsPerCut(), 4);
         backend.setBeatsPerCut(0);
         QCOMPARE(backend.beatsPerCut(), 1);
+
+        // Verify built-in interactive demo project loads offline with 4 photos + audio + ready to export.
+        QVERIFY(backend.loadDemoProject());
+        QCOMPARE(backend.clipCount(), 4);
+        QVERIFY(backend.hasPhotos());
+        QVERIFY(backend.hasAudio());
+        QVERIFY(backend.canExport());
+        QCOMPARE(backend.clipTransition(), QString("flash"));
+        QCOMPARE(backend.photoMotion(), QString("zoom_punch"));
     }
 
 private:

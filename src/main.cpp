@@ -25,7 +25,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("dub");
-    app.setApplicationVersion("0.8.0");
+    app.setApplicationVersion("0.9.0");
     app.setDesktopFileName("dub");
     app.setWindowIcon(QIcon::fromTheme("dub"));
 

@@ -217,7 +217,7 @@ Rectangle {
                     model: {
                         var _ = translator.language
                         return [
-                            { id: 0, label: qsTr("Recipes"), dot: false },
+                            { id: 0, label: qsTr("Presets"), dot: false },
                             { id: 1, label: qsTr("Audio"), dot: root.hasAudioEdits },
                             { id: 2, label: qsTr("Color"), dot: root.hasColorEdits },
                             { id: 3, label: qsTr("FX"), dot: root.hasFxEdits },
@@ -270,6 +270,23 @@ Rectangle {
             }
         }
 
+        // Plain-English 1-line helper explaining what the current tab does
+        Label {
+            Layout.fillWidth: true
+            font.pixelSize: 11
+            color: "#8e8e9c"
+            wrapMode: Text.WordWrap
+            text: {
+                var _ = translator.language
+                if (root.activeTab === 0) return qsTr("Start fast: click a 1-click preset below or jump to a quick action.")
+                if (root.activeTab === 1) return qsTr("Swap music, slide the waveform to pick the drop, or add cut sound effects.")
+                if (root.activeTab === 2) return qsTr("Set the visual mood with a color look, sliders, or a .cube LUT.")
+                if (root.activeTab === 3) return qsTr("Stylize the whole clip or draw a box to blur/stylize a specific area.")
+                if (root.activeTab === 4) return qsTr("Pick montage transitions, photo movement, slow-mo speed, and 9:16 framing.")
+                return qsTr("Add an on-screen title, burn subtitles, or auto-generate captions.")
+            }
+        }
+
         // Scrollable inspector body
         Flickable {
             id: scrollArea
@@ -291,8 +308,75 @@ Rectangle {
                 spacing: 10
 
                 // ================================================================
-                // TAB 0: 1-CLICK EDIT RECIPES
+                // TAB 0: QUICK ACTIONS & 1-CLICK STARTER PRESETS
                 // ================================================================
+                Rectangle {
+                    visible: root.activeTab === 0
+                    Layout.fillWidth: true
+                    implicitHeight: quickCol.implicitHeight + 20
+                    radius: theme.radius
+                    color: "#101014"
+                    border.color: "#25252e"
+                    border.width: 1
+
+                    ColumnLayout {
+                        id: quickCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 7
+
+                        Label {
+                            text: qsTr("QUICK ACTIONS")
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            font.letterSpacing: 0.8
+                            color: "#8e8e98"
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            PillButton {
+                                text: backend.hasAudio ? qsTr("♫ Edit Audio") : qsTr("♫ Add Music")
+                                active: backend.hasAudio
+                                enabled: !backend.exporting
+                                onClicked: {
+                                    root.selectTab(1)
+                                    if (!backend.hasAudio)
+                                        backend.pickAudio()
+                                }
+                            }
+
+                            PillButton {
+                                text: qsTr("9:16 Reel")
+                                active: backend.aspectRatio === "9:16"
+                                enabled: !backend.exporting
+                                onClicked: backend.aspectRatio = (backend.aspectRatio === "9:16" ? "original" : "9:16")
+                            }
+
+                            PillButton {
+                                text: qsTr("Aa Add Title")
+                                active: backend.overlayText.trim() !== ""
+                                enabled: !backend.exporting
+                                onClicked: root.selectTab(5)
+                            }
+
+                            PillButton {
+                                text: backend.detectingBeats ? qsTr("Syncing…") : qsTr("✦ Sync Beats")
+                                active: backend.beatTimestamps.length > 0
+                                enabled: !backend.exporting && !backend.detectingBeats
+                                onClicked: {
+                                    if (backend.hasAudio && backend.hasPhotos && backend.clipCount > 1)
+                                        backend.syncClipsToBeats()
+                                    else
+                                        root.selectTab(4)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     id: recipesCard
                     visible: root.activeTab === 0
@@ -315,7 +399,7 @@ Rectangle {
                             spacing: 6
 
                             Label {
-                                text: qsTr("EDIT RECIPES")
+                                text: qsTr("1-CLICK PRESETS")
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
                                 font.letterSpacing: 0.8
@@ -325,7 +409,7 @@ Rectangle {
                             Item { Layout.fillWidth: true }
 
                             PillButton {
-                                text: recipesCard.savingNew ? qsTr("Cancel") : qsTr("+ Save Recipe")
+                                text: recipesCard.savingNew ? qsTr("Cancel") : qsTr("+ Save Preset")
                                 active: recipesCard.savingNew
                                 enabled: !backend.exporting
                                 onClicked: {
@@ -336,14 +420,6 @@ Rectangle {
                                     }
                                 }
                             }
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("One-click starter looks for videos and beat-synced photo montages.")
-                            font.pixelSize: 11
-                            color: "#82828e"
-                            wrapMode: Text.WordWrap
                         }
 
                         RowLayout {

@@ -735,6 +735,7 @@ public:
     Q_INVOKABLE void pickVideo();
     Q_INVOKABLE void pickAudio();
     Q_INVOKABLE void loadLatestDownload();
+    Q_INVOKABLE bool loadDemoProject();
     Q_INVOKABLE bool setVideoPath(const QString &pathOrUrl);
     Q_INVOKABLE bool setAudioPath(const QString &pathOrUrl);
     Q_INVOKABLE bool loadAudioBookmark(const QString &pathOrUrl, double startSeconds);
@@ -1094,6 +1095,7 @@ private:
     double m_previewProgress = 0.0;
     QByteArray m_previewProgressBuf;
     std::unique_ptr<QTemporaryDir> m_previewCacheDir;
+    std::unique_ptr<QTemporaryDir> m_demoDir;
     QString m_previewCachePath;
     QUrl m_previewCacheUrl;
     QUrl m_previewThumbUrl;

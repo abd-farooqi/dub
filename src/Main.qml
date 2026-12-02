@@ -19,6 +19,9 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     property bool helpVisible: false
+    property bool guideVisible: false
+    property bool coachVisible: true
+    property bool showCanvasTools: false
     property bool libraryOpen: false
     property bool urlDialogOpen: false
     property string urlDialogTarget: "video"
@@ -37,7 +40,7 @@ ApplicationWindow {
     readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode && !fxRegionMode
     readonly property bool usingRenderedPreview: backend.previewCacheReady && !comparingOriginal && !maskMode && !fxRegionMode
 
-    property bool modalOpen: helpVisible || libraryOpen || urlDialogOpen || bookmarkDialogOpen
+    property bool modalOpen: helpVisible || guideVisible || libraryOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
                                   audioPreview.playbackState === MediaPlayer.PlayingState
 
@@ -345,12 +348,14 @@ ApplicationWindow {
     }
 
     // Keyboard-first shortcuts (Omarchy convention)
-    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField()) win.helpVisible = !win.helpVisible } }
+    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField()) { win.guideVisible = false; win.helpVisible = !win.helpVisible } } }
+    Shortcut { sequence: "F1"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField()) { win.helpVisible = false; win.guideVisible = !win.guideVisible } } }
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
             if (win.helpVisible) win.helpVisible = false
+            else if (win.guideVisible) win.guideVisible = false
             else if (win.urlDialogOpen) win.urlDialogOpen = false
             else if (win.bookmarkDialogOpen) win.bookmarkDialogOpen = false
             else if (win.libraryOpen) win.libraryOpen = false
@@ -494,12 +499,217 @@ ApplicationWindow {
                 }
 
                 Button {
+                    id: guideTopBtn
+                    text: qsTr("Guide")
+                    implicitHeight: 32
+                    leftPadding: 10
+                    rightPadding: 10
+                    topPadding: 0
+                    bottomPadding: 0
+                    onClicked: {
+                        win.helpVisible = false
+                        win.guideVisible = !win.guideVisible
+                    }
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Step-by-step quick guide & interactive example (F1)")
+                    contentItem: Label {
+                        text: guideTopBtn.text
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        color: win.guideVisible ? theme.accentForeground : theme.accent
+                    }
+                    background: Rectangle {
+                        radius: Math.min(4, theme.radius)
+                        color: win.guideVisible ? theme.accent : (guideTopBtn.hovered ? "#282419" : "#1c1a14")
+                        border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.55)
+                        border.width: 1
+                    }
+                }
+
+                Button {
                     text: "?"
                     flat: true
                     implicitWidth: 36
-                    onClicked: win.helpVisible = !win.helpVisible
+                    onClicked: {
+                        win.guideVisible = false
+                        win.helpVisible = !win.helpVisible
+                    }
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Keyboard shortcuts (?)")
+                }
+            }
+
+            // Live 3-step "What's Next" coach strip (keeps workflow obvious at a glance)
+            Rectangle {
+                id: coachBar
+                visible: win.coachVisible && backend.toolsAvailable && !backend.downloading
+                Layout.fillWidth: true
+                implicitHeight: 36
+                radius: theme.radius
+                color: "#131318"
+                border.color: "#24242f"
+                border.width: 1
+
+                readonly property bool step1Done: backend.hasVideo
+                readonly property bool step2Done: backend.hasAudio || backend.activeEditCount > 0 || backend.hasVideoTrim
+                readonly property bool step3Ready: backend.canExport
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    // Step 1 pill
+                    Rectangle {
+                        radius: Math.min(4, theme.radius)
+                        color: coachBar.step1Done ? "#16261d" : "#242015"
+                        border.color: coachBar.step1Done ? "#2f6b47" : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.55)
+                        border.width: 1
+                        implicitWidth: s1Lbl.implicitWidth + 14
+                        implicitHeight: 22
+                        Label {
+                            id: s1Lbl
+                            anchors.centerIn: parent
+                            text: coachBar.step1Done ? qsTr("✓ 1. Media") : qsTr("1. Add Media")
+                            font.pixelSize: 11
+                            font.weight: Font.Medium
+                            color: coachBar.step1Done ? "#86efac" : theme.accent
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: !backend.exporting
+                            onClicked: backend.pickVideo()
+                        }
+                    }
+
+                    Label { text: "→"; font.pixelSize: 11; color: "#5e5e6c" }
+
+                    // Step 2 pill
+                    Rectangle {
+                        radius: Math.min(4, theme.radius)
+                        color: coachBar.step2Done ? "#16261d" : (coachBar.step1Done ? "#242015" : "#1a1a22")
+                        border.color: coachBar.step2Done ? "#2f6b47"
+                                    : (coachBar.step1Done ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.55) : "#2a2a36")
+                        border.width: 1
+                        implicitWidth: s2Lbl.implicitWidth + 14
+                        implicitHeight: 22
+                        Label {
+                            id: s2Lbl
+                            anchors.centerIn: parent
+                            text: coachBar.step2Done ? qsTr("✓ 2. Audio & Style") : qsTr("2. Audio / Style")
+                            font.pixelSize: 11
+                            font.weight: coachBar.step1Done && !coachBar.step2Done ? Font.DemiBold : Font.Medium
+                            color: coachBar.step2Done ? "#86efac" : (coachBar.step1Done ? theme.accent : "#7a7a88")
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: inspector.selectTab(backend.hasAudio ? 1 : (backend.hasPhotos ? 1 : 0))
+                        }
+                    }
+
+                    Label { text: "→"; font.pixelSize: 11; color: "#5e5e6c" }
+
+                    // Step 3 pill
+                    Rectangle {
+                        radius: Math.min(4, theme.radius)
+                        color: coachBar.step3Ready ? "#242015" : "#1a1a22"
+                        border.color: coachBar.step3Ready ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.65) : "#2a2a36"
+                        border.width: 1
+                        implicitWidth: s3Lbl.implicitWidth + 14
+                        implicitHeight: 22
+                        Label {
+                            id: s3Lbl
+                            anchors.centerIn: parent
+                            text: qsTr("3. Preview & Export")
+                            font.pixelSize: 11
+                            font.weight: coachBar.step3Ready ? Font.DemiBold : Font.Normal
+                            color: coachBar.step3Ready ? theme.accent : "#7a7a88"
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: coachBar.step3Ready && !backend.exporting
+                            onClicked: win.togglePreview()
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 4
+                        elide: Text.ElideRight
+                        font.pixelSize: 11
+                        color: "#9a9aa8"
+                        text: {
+                            var _ = translator.language
+                            if (!backend.hasVideo)
+                                return qsTr("Pick a task below, drop files, or try the built-in example.")
+                            if (backend.hasPhotos && !backend.hasAudio)
+                                return qsTr("Add music to beat-sync your photos, or choose a 1-click preset on the right.")
+                            if (!backend.canExport)
+                                return qsTr("Pick a preset or add audio on the right, then watch Preview and Export.")
+                            return qsTr("Looking good! Press Preview (P) to watch, tweak any tab, or click Export.")
+                        }
+                    }
+
+                    Button {
+                        id: coachActionBtn
+                        visible: !backend.exporting
+                        implicitHeight: 24
+                        leftPadding: 9
+                        rightPadding: 9
+                        topPadding: 0
+                        bottomPadding: 0
+                        text: {
+                            var _ = translator.language
+                            if (!backend.hasVideo) return qsTr("▶ Try Example")
+                            if (!backend.hasAudio) return qsTr("+ Add Music")
+                            if (backend.hasPhotos && backend.clipCount > 1 && backend.beatTimestamps.length === 0)
+                                return qsTr("Sync to Beat")
+                            return win.previewPlaying ? qsTr("■ Stop") : qsTr("▶ Preview")
+                        }
+                        onClicked: {
+                            if (!backend.hasVideo) {
+                                backend.loadDemoProject()
+                                inspector.selectTab(0)
+                            } else if (!backend.hasAudio) {
+                                inspector.selectTab(1)
+                                backend.pickAudio()
+                            } else if (backend.hasPhotos && backend.clipCount > 1 && backend.beatTimestamps.length === 0) {
+                                backend.syncClipsToBeats()
+                            } else {
+                                win.togglePreview()
+                            }
+                        }
+                        contentItem: Label {
+                            text: coachActionBtn.text
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: theme.accentForeground
+                        }
+                        background: Rectangle {
+                            radius: Math.min(4, theme.radius)
+                            color: coachActionBtn.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
+                        }
+                    }
+
+                    Button {
+                        text: "×"
+                        flat: true
+                        implicitWidth: 22
+                        implicitHeight: 22
+                        leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                        font.pixelSize: 13
+                        onClicked: win.coachVisible = false
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Hide step guide (reopen via Guide)")
+                    }
                 }
             }
 
@@ -661,7 +871,7 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty canvas state
+                        // Empty canvas state: 3 clear task cards + 1-click Built-in Example
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -669,66 +879,231 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: Math.min(parent.width - 32, 380)
-                                spacing: 11
+                                width: Math.min(parent.width - 28, 450)
+                                spacing: 10
 
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignHCenter
-                                    width: 58
-                                    height: 58
-                                    radius: Math.min(12, theme.radius + 4)
-                                    color: "#1f1f26"
-                                    border.color: "#2e2e38"
-                                    border.width: 1
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: "▶"
-                                        font.pixelSize: 22
-                                        color: theme.accent
-                                    }
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("What would you like to make?")
+                                    font.pixelSize: 18
+                                    font.weight: Font.DemiBold
+                                    color: "#f4f4f6"
                                 }
 
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Drop video or photos here")
-                                    font.pixelSize: 16
-                                    font.weight: Font.Medium
-                                    color: "#f0f0f5"
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Edit videos, build beat-synced photo montages with viral transitions, or swap audio.")
+                                    text: qsTr("Pick a starting point below, or drop any video or photos anywhere here.")
                                     font.pixelSize: 12
-                                    color: "#868692"
+                                    color: "#8e8e98"
                                     wrapMode: Text.WordWrap
                                 }
 
+                                // Task Card 1: Swap Video Audio
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    implicitHeight: card1Row.implicitHeight + 18
+                                    radius: Math.min(6, theme.radius)
+                                    color: card1Area.containsMouse ? "#1f1f28" : "#18181f"
+                                    border.color: card1Area.containsMouse ? theme.accent : "#2a2a36"
+                                    border.width: 1
+
+                                    MouseArea {
+                                        id: card1Area
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            inspector.selectTab(1)
+                                            backend.pickVideo()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        id: card1Row
+                                        anchors.fill: parent
+                                        anchors.margins: 9
+                                        spacing: 12
+
+                                        Rectangle {
+                                            width: 36; height: 36
+                                            radius: Math.min(6, theme.radius)
+                                            color: "#222018"
+                                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                            border.width: 1
+                                            Label { anchors.centerIn: parent; text: "♫"; font.pixelSize: 17; color: theme.accent }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Swap Video Audio")
+                                                font.pixelSize: 13; font.weight: Font.DemiBold; color: "#f2f2f6"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Replace or mix a video's soundtrack and pick the exact drop.")
+                                                font.pixelSize: 11; color: "#8e8e9a"; wrapMode: Text.WordWrap
+                                            }
+                                        }
+
+                                        Label { text: "→"; font.pixelSize: 14; color: card1Area.containsMouse ? theme.accent : "#666674" }
+                                    }
+                                }
+
+                                // Task Card 2: Photo Montage to Music
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: card2Row.implicitHeight + 18
+                                    radius: Math.min(6, theme.radius)
+                                    color: card2Area.containsMouse ? "#1f1f28" : "#18181f"
+                                    border.color: card2Area.containsMouse ? theme.accent : "#2a2a36"
+                                    border.width: 1
+
+                                    MouseArea {
+                                        id: card2Area
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            inspector.selectTab(4)
+                                            backend.pickPhotos()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        id: card2Row
+                                        anchors.fill: parent
+                                        anchors.margins: 9
+                                        spacing: 12
+
+                                        Rectangle {
+                                            width: 36; height: 36
+                                            radius: Math.min(6, theme.radius)
+                                            color: "#222018"
+                                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                            border.width: 1
+                                            Label { anchors.centerIn: parent; text: "✦"; font.pixelSize: 16; color: theme.accent }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Photo Montage to Music")
+                                                font.pixelSize: 13; font.weight: Font.DemiBold; color: "#f2f2f6"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Select photos, sync cuts to the beat, and add transitions & zoom.")
+                                                font.pixelSize: 11; color: "#8e8e9a"; wrapMode: Text.WordWrap
+                                            }
+                                        }
+
+                                        Label { text: "→"; font.pixelSize: 14; color: card2Area.containsMouse ? theme.accent : "#666674" }
+                                    }
+                                }
+
+                                // Task Card 3: Quick Video Edit
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: card3Row.implicitHeight + 18
+                                    radius: Math.min(6, theme.radius)
+                                    color: card3Area.containsMouse ? "#1f1f28" : "#18181f"
+                                    border.color: card3Area.containsMouse ? theme.accent : "#2a2a36"
+                                    border.width: 1
+
+                                    MouseArea {
+                                        id: card3Area
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            inspector.selectTab(0)
+                                            backend.pickVideo()
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        id: card3Row
+                                        anchors.fill: parent
+                                        anchors.margins: 9
+                                        spacing: 12
+
+                                        Rectangle {
+                                            width: 36; height: 36
+                                            radius: Math.min(6, theme.radius)
+                                            color: "#222018"
+                                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                            border.width: 1
+                                            Label { anchors.centerIn: parent; text: "▶"; font.pixelSize: 15; color: theme.accent }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Quick Video Edit")
+                                                font.pixelSize: 13; font.weight: Font.DemiBold; color: "#f2f2f6"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Trim, crop 9:16 for Reels, color grade, add captions, or mask logos.")
+                                                font.pixelSize: 11; color: "#8e8e9a"; wrapMode: Text.WordWrap
+                                            }
+                                        }
+
+                                        Label { text: "→"; font.pixelSize: 14; color: card3Area.containsMouse ? theme.accent : "#666674" }
+                                    }
+                                }
+
+                                // Primary Try Built-in Example CTA + Quick links
                                 RowLayout {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 4
-                                    spacing: 6
+                                    Layout.topMargin: 6
+                                    spacing: 8
 
                                     Button {
-                                        id: chooseVideoBtn
-                                        text: qsTr("Choose Video / Photos")
+                                        id: tryDemoBtn
+                                        text: qsTr("▶ Try Built-in Example")
                                         enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
-                                        onClicked: backend.pickVideo()
+                                        implicitHeight: 34
                                         leftPadding: 14
                                         rightPadding: 14
+                                        topPadding: 0
+                                        bottomPadding: 0
+                                        onClicked: {
+                                            backend.loadDemoProject()
+                                            inspector.selectTab(0)
+                                        }
+                                        contentItem: Label {
+                                            text: tryDemoBtn.text
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: tryDemoBtn.enabled ? theme.accentForeground : "#6e6e7a"
+                                        }
                                         background: Rectangle {
-                                            radius: theme.radius
-                                            color: chooseVideoBtn.down ? "#2f2f3b" : chooseVideoBtn.hovered ? "#282832" : "#21212a"
-                                            border.color: "#343440"
-                                            border.width: 1
+                                            radius: Math.min(4, theme.radius)
+                                            color: !tryDemoBtn.enabled ? "#25252d"
+                                                 : tryDemoBtn.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
                                         }
                                     }
 
                                     Button {
                                         text: qsTr("Latest")
                                         flat: true
+                                        implicitHeight: 34
                                         enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
                                         onClicked: backend.loadLatestDownload()
                                     }
@@ -736,19 +1111,17 @@ ApplicationWindow {
                                     Button {
                                         text: qsTr("URL")
                                         flat: true
+                                        implicitHeight: 34
                                         enabled: !backend.exporting && !backend.downloading
                                         onClicked: win.openUrlDialog("video")
                                     }
-                                }
 
-                                Label {
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: 6
-                                    horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Shortcuts: V media · A audio · S library · E switch tab · ? help")
-                                    font.pixelSize: 11
-                                    color: "#6a6a76"
-                                    wrapMode: Text.WordWrap
+                                    Button {
+                                        text: qsTr("How it works")
+                                        flat: true
+                                        implicitHeight: 34
+                                        onClicked: win.guideVisible = true
+                                    }
                                 }
                             }
                         }
@@ -1042,70 +1415,10 @@ ApplicationWindow {
                                     }
                                 }
 
-                                // Safe-Zone Guides toggle (G)
-                                Button {
-                                    id: guidesBtn
-                                    text: qsTr("Guides")
-                                    enabled: !backend.exporting && !win.maskMode && !win.fxRegionMode
-                                    implicitHeight: 28
-                                    leftPadding: 8
-                                    rightPadding: 8
-                                    topPadding: 0
-                                    bottomPadding: 0
-                                    onClicked: win.safeZonesVisible = !win.safeZonesVisible
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Toggle Reels / TikTok / Shorts safe-zone guides (G)")
-                                    contentItem: Label {
-                                        text: guidesBtn.text
-                                        font.pixelSize: 11
-                                        font.weight: win.safeZonesVisible ? Font.DemiBold : Font.Normal
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        color: !guidesBtn.enabled ? "#5e5e6a"
-                                             : win.safeZonesVisible ? theme.accentForeground
-                                             : "#d6d6de"
-                                    }
-                                    background: Rectangle {
-                                        radius: Math.min(4, theme.radius)
-                                        color: !guidesBtn.enabled ? "#17171d"
-                                             : win.safeZonesVisible ? theme.accent
-                                             : (guidesBtn.hovered ? "#252530" : "#1d1d25")
-                                        border.color: win.safeZonesVisible ? theme.accent : "#32323e"
-                                        border.width: 1
-                                    }
-                                }
-
-                                // Save Current Frame PNG button (C)
-                                Button {
-                                    id: saveFrameBtn
-                                    text: qsTr("Frame")
-                                    enabled: !backend.exporting && backend.hasVideo
-                                    implicitHeight: 28
-                                    leftPadding: 8
-                                    rightPadding: 8
-                                    topPadding: 0
-                                    bottomPadding: 0
-                                    onClicked: backend.saveCurrentFrame(win.currentFrameTimestamp())
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Save current frame as PNG beside video (C)")
-                                    contentItem: Label {
-                                        text: saveFrameBtn.text
-                                        font.pixelSize: 11
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
-                                        color: !saveFrameBtn.enabled ? "#5e5e6a" : "#d6d6de"
-                                    }
-                                    background: Rectangle {
-                                        radius: Math.min(4, theme.radius)
-                                        color: !saveFrameBtn.enabled ? "#17171d" : (saveFrameBtn.hovered ? "#252530" : "#1d1d25")
-                                        border.color: "#32323e"
-                                        border.width: 1
-                                    }
-                                }
-
-                                // Hold-to-Compare (Before / After) button
+                                // Hold-to-Compare (Before / After) button (shown when edits are active)
                                 Button {
                                     id: compareBtn
+                                    visible: backend.hasVideoEdits || backend.previewCacheReady
                                     text: qsTr("Compare")
                                     enabled: !backend.exporting && !win.maskMode && !win.fxRegionMode && (backend.hasVideoEdits || backend.previewCacheReady)
                                     implicitHeight: 28
@@ -1137,10 +1450,67 @@ ApplicationWindow {
                                         border.width: 1
                                     }
                                 }
+
+                                Button {
+                                    text: "↶"
+                                    flat: true
+                                    visible: backend.canUndo || backend.canRedo
+                                    enabled: !backend.exporting && backend.canUndo
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                                    onClicked: backend.undo()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Undo (Ctrl+Z)")
+                                }
+
+                                Button {
+                                    text: "↷"
+                                    flat: true
+                                    visible: backend.canRedo
+                                    enabled: !backend.exporting && backend.canRedo
+                                    implicitWidth: 28
+                                    implicitHeight: 28
+                                    leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                                    onClicked: backend.redo()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Redo (Ctrl+Shift+Z)")
+                                }
+
+                                // Collapsible Canvas Tools toggle (keeps view calm until needed)
+                                Button {
+                                    id: toolsToggleBtn
+                                    property bool anyActive: win.maskMode || win.fxRegionMode || win.safeZonesVisible ||
+                                                             backend.masks.length > 0 || backend.effectLayers.length > 0 || backend.enhanceVideo
+                                    text: (win.showCanvasTools || anyActive) ? qsTr("Tools ▴") : qsTr("Tools ▾")
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: win.showCanvasTools = !win.showCanvasTools
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Logo mask, FX area, 9:16 guides, save frame & 1080p enhance")
+                                    contentItem: Label {
+                                        text: toolsToggleBtn.text
+                                        font.pixelSize: 11
+                                        font.weight: toolsToggleBtn.anyActive ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: toolsToggleBtn.anyActive ? theme.accent : "#c6c6d0"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: toolsToggleBtn.hovered ? "#252530" : "#1d1d25"
+                                        border.color: toolsToggleBtn.anyActive ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.65) : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
                             }
 
-                            // Quick video trim slider
+                            // Quick video trim slider (shown for video clips; hidden on pure photo montages)
                             RowLayout {
+                                visible: !backend.hasPhotos || (backend.clipCount === 1 && !backend.firstClipIsImage)
                                 Layout.fillWidth: true
                                 spacing: 8
 
@@ -1581,8 +1951,10 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Video tools row: Mask Logo + FX Area + Undo/Redo + Enhance 1080p + Effects
-                            RowLayout {
+                            // Expandable Canvas Tools row (hidden by default to keep workspace calm)
+                            Flow {
+                                visible: win.showCanvasTools || win.maskMode || win.fxRegionMode || win.safeZonesVisible ||
+                                         backend.masks.length > 0 || backend.effectLayers.length > 0 || backend.enhanceVideo
                                 Layout.fillWidth: true
                                 spacing: 6
 
@@ -1592,15 +1964,17 @@ ApplicationWindow {
                                         ? qsTr("Mask Logo (%1)").arg(backend.masks.length)
                                         : qsTr("Mask Logo")
                                     enabled: !backend.exporting
-                                    implicitHeight: 32
+                                    implicitHeight: 28
                                     leftPadding: 9
                                     rightPadding: 9
+                                    topPadding: 0
+                                    bottomPadding: 0
                                     onClicked: win.toggleMaskMode()
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Draw rectangles to remove logos or captions (M)")
                                     contentItem: Label {
                                         text: maskToggleBtn.text
-                                        font.pixelSize: 12
+                                        font.pixelSize: 11
                                         font.weight: win.maskMode ? Font.DemiBold : Font.Normal
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
@@ -1620,15 +1994,17 @@ ApplicationWindow {
                                         ? qsTr("FX Area (%1)").arg(backend.effectLayers.length)
                                         : qsTr("FX Area")
                                     enabled: !backend.exporting
-                                    implicitHeight: 32
+                                    implicitHeight: 28
                                     leftPadding: 9
                                     rightPadding: 9
+                                    topPadding: 0
+                                    bottomPadding: 0
                                     onClicked: win.toggleFxRegionMode()
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Draw any pixel region & second range for targeted FX (F)")
                                     contentItem: Label {
                                         text: fxRegionBtn.text
-                                        font.pixelSize: 12
+                                        font.pixelSize: 11
                                         font.weight: win.fxRegionMode ? Font.DemiBold : Font.Normal
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
@@ -1643,40 +2019,74 @@ ApplicationWindow {
                                 }
 
                                 Button {
-                                    text: "↶"
-                                    flat: true
-                                    visible: backend.canUndo || backend.canRedo
-                                    enabled: !backend.exporting && backend.canUndo
-                                    implicitWidth: 32
-                                    implicitHeight: 32
-                                    onClicked: backend.undo()
+                                    id: guidesBtn
+                                    text: qsTr("Guides")
+                                    enabled: !backend.exporting && !win.maskMode && !win.fxRegionMode
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: win.safeZonesVisible = !win.safeZonesVisible
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Undo (Ctrl+Z)")
+                                    ToolTip.text: qsTr("Toggle Reels / TikTok / Shorts safe-zone guides (G)")
+                                    contentItem: Label {
+                                        text: guidesBtn.text
+                                        font.pixelSize: 11
+                                        font.weight: win.safeZonesVisible ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: !guidesBtn.enabled ? "#5e5e6a"
+                                             : win.safeZonesVisible ? theme.accentForeground
+                                             : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: !guidesBtn.enabled ? "#17171d"
+                                             : win.safeZonesVisible ? theme.accent
+                                             : (guidesBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: win.safeZonesVisible ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
                                 }
 
                                 Button {
-                                    text: "↷"
-                                    flat: true
-                                    visible: backend.canRedo
-                                    enabled: !backend.exporting && backend.canRedo
-                                    implicitWidth: 32
-                                    implicitHeight: 32
-                                    onClicked: backend.redo()
+                                    id: saveFrameBtn
+                                    text: qsTr("Save Frame")
+                                    enabled: !backend.exporting && backend.hasVideo
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: backend.saveCurrentFrame(win.currentFrameTimestamp())
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Redo (Ctrl+Shift+Z)")
+                                    ToolTip.text: qsTr("Save current frame as PNG beside video (C)")
+                                    contentItem: Label {
+                                        text: saveFrameBtn.text
+                                        font.pixelSize: 11
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: !saveFrameBtn.enabled ? "#5e5e6a" : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: !saveFrameBtn.enabled ? "#17171d" : (saveFrameBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: "#32323e"
+                                        border.width: 1
+                                    }
                                 }
 
                                 CheckBox {
                                     text: qsTr("Enhance & 1080p")
                                     checked: backend.enhanceVideo
                                     enabled: !backend.exporting
-                                    font.pixelSize: 12
+                                    implicitHeight: 28
+                                    font.pixelSize: 11
                                     onToggled: backend.enhanceVideo = checked
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Denoise, Lanczos 1080p upscale, sharpen, and clarity boost")
                                 }
-
-                                Item { Layout.fillWidth: true }
                             }
 
                             // Compact active-edit chips (click any chip to jump directly to its Inspector tab)
@@ -1902,10 +2312,10 @@ ApplicationWindow {
                                     anchors.margins: 6
                                     spacing: 5
 
-                                    // Row 1: Count badge + Transition picker + Photo Motion + Sync to Beat
+                                    // Row 1: Count + BPM + Sync to Beat (transitions, motion & SFX live cleanly in Inspector)
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 5
+                                        spacing: 6
 
                                         Label {
                                             text: {
@@ -1919,79 +2329,13 @@ ApplicationWindow {
                                             color: theme.accent
                                         }
 
-                                        ComboBox {
-                                            id: stripTransitionCombo
-                                            visible: backend.clipCount > 1
-                                            Layout.preferredWidth: 110
-                                            implicitHeight: 26
-                                            topPadding: 0
-                                            bottomPadding: 0
+                                        Label {
+                                            text: qsTr("Click any clip to jump · use −/+ for timing")
                                             font.pixelSize: 10
-                                            enabled: !backend.exporting
-                                            Material.roundedScale: theme.radius
-                                            textRole: "label"
-                                            valueRole: "id"
-                                            model: {
-                                                var _ = translator.language
-                                                return [
-                                                    { id: "cut", label: qsTr("Hard Cut") },
-                                                    { id: "crossfade", label: qsTr("Crossfade") },
-                                                    { id: "flash", label: qsTr("Flash") },
-                                                    { id: "fadeblack", label: qsTr("Dip Black") },
-                                                    { id: "zoom", label: qsTr("Zoom") },
-                                                    { id: "whip_left", label: qsTr("Whip Left") },
-                                                    { id: "whip_right", label: qsTr("Whip Right") },
-                                                    { id: "glitch", label: qsTr("Glitch") }
-                                                ]
-                                            }
-                                            currentIndex: {
-                                                for (var i = 0; i < model.length; i++) {
-                                                    if (model[i].id === backend.clipTransition)
-                                                        return i
-                                                }
-                                                return 0
-                                            }
-                                            onActivated: function(idx) {
-                                                if (idx >= 0 && idx < model.length)
-                                                    backend.clipTransition = model[idx].id
-                                            }
+                                            color: "#7c7c88"
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
                                         }
-
-                                        ComboBox {
-                                            id: stripMotionCombo
-                                            visible: backend.hasPhotos
-                                            Layout.preferredWidth: 120
-                                            implicitHeight: 26
-                                            topPadding: 0
-                                            bottomPadding: 0
-                                            font.pixelSize: 10
-                                            enabled: !backend.exporting
-                                            Material.roundedScale: theme.radius
-                                            textRole: "label"
-                                            valueRole: "id"
-                                            model: {
-                                                var _ = translator.language
-                                                return [
-                                                    { id: "none", label: qsTr("Static") },
-                                                    { id: "ken_burns", label: qsTr("Ken Burns") },
-                                                    { id: "zoom_punch", label: qsTr("Zoom Punch") },
-                                                    { id: "alternating_pan", label: qsTr("Alt Pan") }
-                                                ]
-                                            }
-                                            currentIndex: {
-                                                for (var i = 0; i < model.length; i++) {
-                                                    if (model[i].id === backend.photoMotion)
-                                                        return i
-                                                }
-                                                return 0
-                                            }
-                                            onActivated: function(idx) {
-                                                if (idx >= 0 && idx < model.length)
-                                                    backend.photoMotion = model[idx].id
-                                            }
-                                        }
-
-                                        Item { Layout.fillWidth: true }
 
                                         Label {
                                             visible: backend.estimatedBpm > 0
@@ -2003,9 +2347,9 @@ ApplicationWindow {
 
                                         Button {
                                             id: beatSyncBtn
-                                            visible: backend.clipCount > 1
+                                            visible: backend.clipCount > 1 && backend.hasPhotos
                                             text: backend.detectingBeats ? qsTr("Syncing…") : qsTr("Sync to Beat")
-                                            implicitHeight: 26
+                                            implicitHeight: 24
                                             leftPadding: 8
                                             rightPadding: 8
                                             topPadding: 0
@@ -2035,101 +2379,7 @@ ApplicationWindow {
                                         }
                                     }
 
-                                    // Row 2: Quick tempo presets (when photos loaded) + Cut SFX selector
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        visible: backend.hasPhotos || backend.clipCount > 1
-                                        spacing: 4
-
-                                        Label {
-                                            visible: backend.hasPhotos
-                                            text: qsTr("Pace")
-                                            font.pixelSize: 10
-                                            color: "#8e8e98"
-                                        }
-
-                                        Repeater {
-                                            model: backend.hasPhotos ? [
-                                                { sec: 0.3, tip: qsTr("Fast") },
-                                                { sec: 0.5, tip: qsTr("Beat") },
-                                                { sec: 1.0, tip: qsTr("Snap") },
-                                                { sec: 1.5, tip: qsTr("Chill") },
-                                                { sec: 2.5, tip: qsTr("Story") }
-                                            ] : []
-                                            delegate: Button {
-                                                id: paceChip
-                                                property bool isActive: Math.abs(backend.defaultPhotoDuration - modelData.sec) < 0.04
-                                                text: {
-                                                    var _ = translator.language
-                                                    return modelData.sec.toLocaleString(Qt.locale(), 'f', 1) + "s"
-                                                }
-                                                implicitHeight: 22
-                                                leftPadding: 6
-                                                rightPadding: 6
-                                                topPadding: 0
-                                                bottomPadding: 0
-                                                enabled: !backend.exporting
-                                                onClicked: backend.applyUniformPhotoDuration(modelData.sec)
-                                                ToolTip.visible: hovered
-                                                ToolTip.text: modelData.tip
-                                                contentItem: Label {
-                                                    text: paceChip.text
-                                                    font.pixelSize: 10
-                                                    font.family: "monospace"
-                                                    font.weight: paceChip.isActive ? Font.DemiBold : Font.Normal
-                                                    horizontalAlignment: Text.AlignHCenter
-                                                    verticalAlignment: Text.AlignVCenter
-                                                    color: paceChip.isActive ? theme.accentForeground : "#c4c4ce"
-                                                }
-                                                background: Rectangle {
-                                                    radius: Math.min(3, theme.radius)
-                                                    color: paceChip.isActive ? theme.accent : (paceChip.hovered ? "#252530" : "#1b1b24")
-                                                    border.color: paceChip.isActive ? theme.accent : "#2e2e3a"
-                                                    border.width: 1
-                                                }
-                                            }
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-
-                                        ComboBox {
-                                            id: stripSfxCombo
-                                            visible: backend.clipCount > 1
-                                            Layout.preferredWidth: 112
-                                            implicitHeight: 26
-                                            topPadding: 0
-                                            bottomPadding: 0
-                                            font.pixelSize: 10
-                                            enabled: !backend.exporting
-                                            Material.roundedScale: theme.radius
-                                            textRole: "label"
-                                            valueRole: "id"
-                                            model: {
-                                                var _ = translator.language
-                                                return [
-                                                    { id: "none", label: qsTr("No SFX") },
-                                                    { id: "whoosh", label: qsTr("Whoosh") },
-                                                    { id: "bass_drop", label: qsTr("Bass Drop") },
-                                                    { id: "flash_pop", label: qsTr("Flash Pop") },
-                                                    { id: "shutter", label: qsTr("Shutter") },
-                                                    { id: "riser", label: qsTr("Riser") }
-                                                ]
-                                            }
-                                            currentIndex: {
-                                                for (var i = 0; i < model.length; i++) {
-                                                    if (model[i].id === backend.transitionSfx)
-                                                        return i
-                                                }
-                                                return 0
-                                            }
-                                            onActivated: function(idx) {
-                                                if (idx >= 0 && idx < model.length)
-                                                    backend.transitionSfx = model[idx].id
-                                            }
-                                        }
-                                    }
-
-                                    // Row 3: Horizontally scrollable thumbnail filmstrip (handles 10-30+ photos cleanly)
+                                    // Row 2: Horizontally scrollable thumbnail filmstrip (handles 10-30+ photos cleanly)
                                     ListView {
                                         id: clipStripView
                                         Layout.fillWidth: true
@@ -2720,6 +2970,223 @@ ApplicationWindow {
             }
         }
 
+        // Visual Quick Guide Overlay (F1 / Guide button)
+        Rectangle {
+            anchors.fill: parent
+            visible: win.guideVisible
+            color: "#cc09090b"
+            z: 60
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.guideVisible = false
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 48, 560)
+                implicitHeight: Math.min(parent.height - 48, guideCol.implicitHeight + 40)
+                radius: theme.radius
+                color: "#16161b"
+                border.color: "#2f2f39"
+                border.width: 1
+
+                MouseArea { anchors.fill: parent }
+
+                ColumnLayout {
+                    id: guideCol
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("How to Use Dub")
+                                font.pixelSize: 17
+                                font.weight: Font.DemiBold
+                                color: "#f4f4f6"
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Pick what you want to make — Dub never touches your original files.")
+                                font.pixelSize: 12
+                                color: "#8e8e98"
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                        Button {
+                            Layout.alignment: Qt.AlignTop
+                            text: "×"
+                            flat: true
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            onClicked: win.guideVisible = false
+                        }
+                    }
+
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(win.height - 190, guideListCol.implicitHeight)
+                        contentWidth: width
+                        contentHeight: guideListCol.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        ColumnLayout {
+                            id: guideListCol
+                            width: parent.width - 6
+                            spacing: 8
+
+                            Repeater {
+                                model: {
+                                    var _ = translator.language
+                                    return [
+                                        {
+                                            icon: "♫",
+                                            title: qsTr("1. Swap or mix audio on a video"),
+                                            steps: qsTr("Drop your video on the left → drop a song on the right (or open the Audio tab) → drag the yellow waveform to pick where the music starts → press Preview (P) and click Swap Audio.")
+                                        },
+                                        {
+                                            icon: "✦",
+                                            title: qsTr("2. Turn photos into a beat-synced montage"),
+                                            steps: qsTr("Drop 3–30 photos on the left → add music in the Audio tab → click Sync to Beat → open Motion to pick transitions (Flash, Zoom, Whip) and photo movement (Ken Burns, Zoom Punch).")
+                                        },
+                                        {
+                                            icon: "▶",
+                                            title: qsTr("3. Make a 9:16 Reel / TikTok / Short"),
+                                            steps: qsTr("Load any clip → click Clean Reel (9:16) in the Presets tab (or pick 9:16 in Motion and drag the video to reframe) → add a title or Auto-Captions in Text → click Export.")
+                                        },
+                                        {
+                                            icon: "▢",
+                                            title: qsTr("4. Remove a logo or blur a specific area"),
+                                            steps: qsTr("Click Tools ▾ below the video → choose Mask Logo (M) to cover a watermark, or FX Area (F) to draw a box and blur/pixelate/stylize it for exact seconds.")
+                                        }
+                                    ]
+                                }
+                                delegate: Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: guideCardRow.implicitHeight + 18
+                                    radius: Math.min(5, theme.radius)
+                                    color: "#111116"
+                                    border.color: "#262632"
+                                    border.width: 1
+
+                                    RowLayout {
+                                        id: guideCardRow
+                                        anchors.fill: parent
+                                        anchors.margins: 9
+                                        spacing: 10
+
+                                        Rectangle {
+                                            Layout.alignment: Qt.AlignTop
+                                            width: 30; height: 30
+                                            radius: Math.min(5, theme.radius)
+                                            color: "#222018"
+                                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                                            border.width: 1
+                                            Label {
+                                                anchors.centerIn: parent
+                                                text: modelData.icon
+                                                font.pixelSize: 14
+                                                color: theme.accent
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.title
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                                color: "#f2f2f6"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.steps
+                                                font.pixelSize: 11
+                                                color: "#a4a4b0"
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            id: guideDemoBtn
+                            text: qsTr("▶ Try Built-in Example")
+                            enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                            implicitHeight: 34
+                            leftPadding: 14
+                            rightPadding: 14
+                            topPadding: 0
+                            bottomPadding: 0
+                            onClicked: {
+                                win.guideVisible = false
+                                win.coachVisible = true
+                                backend.loadDemoProject()
+                                inspector.selectTab(0)
+                            }
+                            contentItem: Label {
+                                text: guideDemoBtn.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: theme.accentForeground
+                            }
+                            background: Rectangle {
+                                radius: Math.min(4, theme.radius)
+                                color: guideDemoBtn.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent
+                            }
+                        }
+
+                        Button {
+                            text: qsTr("Show Step Bar")
+                            flat: true
+                            visible: !win.coachVisible
+                            onClicked: {
+                                win.coachVisible = true
+                                win.guideVisible = false
+                            }
+                        }
+
+                        Button {
+                            text: qsTr("Shortcuts (?)")
+                            flat: true
+                            onClicked: {
+                                win.guideVisible = false
+                                win.helpVisible = true
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            text: qsTr("Got it")
+                            flat: true
+                            onClicked: win.guideVisible = false
+                        }
+                    }
+                }
+            }
+        }
+
         // Keyboard shortcuts help overlay (?)
         Rectangle {
             anchors.fill: parent
@@ -2802,6 +3269,7 @@ ApplicationWindow {
                                     { k: "Ctrl+S", d: qsTr("Save output to custom location") },
                                     { k: "O", d: qsTr("Open exported video") },
                                     { k: "R", d: qsTr("Reset workspace") },
+                                    { k: "F1", d: qsTr("Toggle step-by-step quick guide") },
                                     { k: "?", d: qsTr("Toggle this shortcut guide") },
                                     { k: "Q", d: qsTr("Quit") }
                                 ]

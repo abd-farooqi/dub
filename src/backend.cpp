@@ -6,10 +6,15 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
 #include <QHash>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QRadialGradient>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUuid>
@@ -4562,6 +4567,152 @@ void Backend::loadLatestDownload() {
         return;
     }
     setVideoPath(latest);
+}
+
+bool Backend::loadDemoProject() {
+    if (m_exporting || m_downloading)
+        return false;
+
+    auto dir = std::make_unique<QTemporaryDir>();
+    if (!dir->isValid()) {
+        m_errorText = tr("Could not create temporary workspace for demo project.");
+        emit stateChanged();
+        return false;
+    }
+
+    auto paintSlide = [](const QString &path, const QColor &c1, const QColor &c2, const QColor &glow,
+                         const QString &title, const QString &sub, const QString &tag) {
+        QImage img(1280, 720, QImage::Format_RGB32);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::TextAntialiasing, true);
+
+        QLinearGradient bg(0, 0, 1280, 720);
+        bg.setColorAt(0.0, c1);
+        bg.setColorAt(1.0, c2);
+        p.fillRect(img.rect(), bg);
+
+        QRadialGradient rad(880, 260, 460);
+        rad.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(), 165));
+        rad.setColorAt(1.0, QColor(glow.red(), glow.green(), glow.blue(), 0));
+        p.fillRect(img.rect(), rad);
+
+        QRadialGradient rad2(340, 520, 380);
+        rad2.setColorAt(0.0, QColor(255, 255, 255, 36));
+        rad2.setColorAt(1.0, QColor(255, 255, 255, 0));
+        p.fillRect(img.rect(), rad2);
+
+        p.setPen(QColor(255, 255, 255, 245));
+        QFont fTitle("Sans", 70, QFont::Bold);
+        fTitle.setLetterSpacing(QFont::AbsoluteSpacing, 6);
+        p.setFont(fTitle);
+        p.drawText(QRect(0, 235, 1280, 110), Qt::AlignCenter, title);
+
+        p.setPen(QColor(230, 235, 245, 200));
+        QFont fSub("Sans", 22, QFont::Normal);
+        fSub.setLetterSpacing(QFont::AbsoluteSpacing, 5);
+        p.setFont(fSub);
+        p.drawText(QRect(0, 350, 1280, 50), Qt::AlignCenter, sub);
+
+        p.setPen(QColor("#FFD60A"));
+        QFont fTag("Monospace", 18, QFont::DemiBold);
+        fTag.setLetterSpacing(QFont::AbsoluteSpacing, 3);
+        p.setFont(fTag);
+        p.drawText(QRect(0, 555, 1280, 40), Qt::AlignCenter, tag);
+
+        p.end();
+        return img.save(path, "JPG", 92);
+    };
+
+    auto writeBeatWav = [](const QString &path, int durationSec, double bpm) {
+        constexpr int sr = 44100;
+        const int numSamples = sr * durationSec;
+        QByteArray pcm(numSamples * 2, 0);
+        auto *out = reinterpret_cast<qint16 *>(pcm.data());
+        const double beatInterval = 60.0 / bpm;
+        constexpr double kTwoPi = 6.28318530717958647692;
+        for (int i = 0; i < numSamples; ++i) {
+            const double t = static_cast<double>(i) / sr;
+            const double inBeat = std::fmod(t, beatInterval);
+            double val = 0.0;
+            if (inBeat < 0.14) {
+                const double env = std::exp(-inBeat * 24.0);
+                const double freq = 140.0 * std::exp(-inBeat * 14.0) + 48.0;
+                val += 0.78 * env * std::sin(kTwoPi * freq * inBeat);
+            }
+            const double pad = 0.11 * std::sin(kTwoPi * 220.0 * t) +
+                               0.07 * std::sin(kTwoPi * 329.6 * t);
+            val += pad * (0.45 + 0.55 * std::sin(kTwoPi * (bpm / 120.0) * t));
+            out[i] = static_cast<qint16>(std::clamp(val, -0.98, 0.98) * 32767.0);
+        }
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly))
+            return false;
+        const quint32 dataBytes = static_cast<quint32>(pcm.size());
+        const quint32 chunkSize = 36 + dataBytes;
+        const quint16 audioFmt = 1, channels = 1, bits = 16;
+        const quint32 sr32 = sr;
+        const quint32 byteRate = sr32 * channels * (bits / 8);
+        const quint16 blockAlign = channels * (bits / 8);
+        const quint32 sub1 = 16;
+        f.write("RIFF", 4);
+        f.write(reinterpret_cast<const char *>(&chunkSize), 4);
+        f.write("WAVEfmt ", 8);
+        f.write(reinterpret_cast<const char *>(&sub1), 4);
+        f.write(reinterpret_cast<const char *>(&audioFmt), 2);
+        f.write(reinterpret_cast<const char *>(&channels), 2);
+        f.write(reinterpret_cast<const char *>(&sr32), 4);
+        f.write(reinterpret_cast<const char *>(&byteRate), 4);
+        f.write(reinterpret_cast<const char *>(&blockAlign), 2);
+        f.write(reinterpret_cast<const char *>(&bits), 2);
+        f.write("data", 4);
+        f.write(reinterpret_cast<const char *>(&dataBytes), 4);
+        f.write(pcm);
+        return true;
+    };
+
+    const QString p1 = dir->filePath("shibuya_01.jpg");
+    const QString p2 = dir->filePath("midnight_02.jpg");
+    const QString p3 = dir->filePath("kyoto_03.jpg");
+    const QString p4 = dir->filePath("osaka_04.jpg");
+    const QString wav = dir->filePath("midnight_beat.wav");
+
+    if (!paintSlide(p1, QColor("#0d1b2a"), QColor("#1b3a4b"), QColor("#00d4ff"),
+                    "SHIBUYA", "NEON CROSSING · 01", "TOKYO NIGHT") ||
+        !paintSlide(p2, QColor("#1a1033"), QColor("#3c1053"), QColor("#ff3cac"),
+                    "MIDNIGHT", "ELECTRIC RAIN · 02", "SHINJUKU") ||
+        !paintSlide(p3, QColor("#2a160c"), QColor("#5c2c16"), QColor("#ff9f1c"),
+                    "KYOTO", "LANTERN ALLEY · 03", "GION DISTRICT") ||
+        !paintSlide(p4, QColor("#0b2027"), QColor("#1e3d3a"), QColor("#2ec4b6"),
+                    "OSAKA", "DOTONBORI LIGHTS · 04", "MIDNIGHT RUN") ||
+        !writeBeatWav(wav, 12, 120.0)) {
+        m_errorText = tr("Could not generate sample demo media.");
+        emit stateChanged();
+        return false;
+    }
+
+    m_demoDir = std::move(dir);
+    clearAll();
+    if (!setMediaPaths({p1, p2, p3, p4}))
+        return false;
+    if (!setAudioPath(wav))
+        return false;
+
+    beginEditGroup();
+    applyUniformPhotoDuration(1.0);
+    setClipTransition("flash");
+    setPhotoMotion("zoom_punch");
+    setTransitionSfx("whoosh");
+    setColorPreset("vivid");
+    setVignette(true);
+    setOverlayText("TOKYO AFTER MIDNIGHT");
+    setOverlayStyle("bold");
+    endEditGroup();
+
+    m_statusText = tr("Example loaded — press Preview (P), try any tab on the right, or click Export");
+    m_errorText.clear();
+    emit stateChanged();
+    return true;
 }
 
 MediaProbe Backend::probeFile(const QString &ffprobeBin, const QString &path) {
