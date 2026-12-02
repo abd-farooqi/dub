@@ -50,7 +50,6 @@ const QDBusArgument &operator>>(const QDBusArgument &arg, PortalFilter &filter) 
     return arg;
 }
 
-// Null-terminated byte array is what xdg-desktop-portal expects for current_folder.
 QByteArray toPortalFolder(const QString &dir) {
     if (dir.isEmpty() || !QFileInfo::exists(dir))
         return {};
@@ -95,6 +94,19 @@ void PortalFilePicker::openFile(const QString &title, const QString &filterName,
     startRequest("OpenFile", title, options, std::move(callback));
 }
 
+void PortalFilePicker::openFolder(const QString &title, const QString &startDir,
+                                  Callback callback) {
+    QVariantMap options;
+    options.insert("modal", true);
+    options.insert("directory", true);
+
+    const QByteArray folder = toPortalFolder(startDir);
+    if (!folder.isEmpty())
+        options.insert("current_folder", folder);
+
+    startRequest("OpenFile", title, options, std::move(callback));
+}
+
 void PortalFilePicker::saveFile(const QString &title, const QString &suggestedName,
                                 const QString &startDir, Callback callback) {
     QVariantMap options;
@@ -129,7 +141,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
     opts.insert("handle_token", token);
 
     QString sender = bus.baseService();
-    sender.remove(0, 1); // drop leading ':'
+    sender.remove(0, 1);
     sender.replace('.', '_');
     const QString expectedPath = QString("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
 
@@ -157,7 +169,6 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
         return;
     }
 
-    // Rebind if the portal returned a path that differs from the predicted handle.
     const QString actualPath = reply.value().path();
     if (actualPath != expectedPath) {
         bus.disconnect("org.freedesktop.portal.Desktop", expectedPath,
@@ -185,7 +196,7 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         return;
 
     if (response != 0) {
-        cb({}, {}); // user cancelled
+        cb({}, {});
         return;
     }
 
@@ -195,6 +206,5 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         return;
     }
 
-    const QString localPath = QUrl(uris.first()).toLocalFile();
-    cb(localPath, {});
+    cb(QUrl(uris.first()).toLocalFile(), {});
 }

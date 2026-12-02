@@ -4,19 +4,25 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <cstring>
 
 #include "backend.h"
 #include "filepicker.h"
+#include "library.h"
 #include "theme.h"
 #include "translator.h"
 
 class FakeFilePicker : public FilePicker {
 public:
     QString nextOpenPath;
+    QString nextFolderPath;
     QString nextSavePath;
 
     void openFile(const QString &, const QString &, const QStringList &, const QString &, Callback cb) override {
         cb(nextOpenPath, {});
+    }
+    void openFolder(const QString &, const QString &, Callback cb) override {
+        cb(nextFolderPath, {});
     }
     void saveFile(const QString &, const QString &, const QString &, Callback cb) override {
         cb(nextSavePath, {});
@@ -43,19 +49,222 @@ private slots:
         QCOMPARE(backend.formatTime(3661.0), QString("1:01:01"));
     }
 
-    void buildFfmpegArgsIncludesStartAndFade() {
-        const QStringList args = Backend::buildFfmpegArgs("/tmp/v.mp4", "/tmp/a.mkv", "/tmp/.tmp.mp4",
-                                                          65.8, 16.8, true);
+    void buildFfmpegArgsLosslessWithFadesAndLoudnorm() {
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.audioPath = "/tmp/a.mkv";
+        opts.tempOutputPath = "/tmp/.tmp.mp4";
+        opts.videoDuration = 16.8;
+        opts.audioStart = 65.8;
+        opts.newAudioVolume = 1.25;
+        opts.fadeIn = true;
+        opts.fadeOut = true;
+        opts.normalizeLoudness = true;
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
         QVERIFY(args.contains("-stream_loop"));
         QVERIFY(args.contains("-ss"));
         QVERIFY(args.contains("65.800"));
         QVERIFY(args.contains("-c:v"));
         QVERIFY(args.contains("copy"));
         QVERIFY(args.contains("-shortest"));
-        QVERIFY(args.contains("-af"));
+        const int afIdx = args.indexOf("-af");
+        QVERIFY(afIdx >= 0 && afIdx + 1 < args.size());
+        const QString af = args.at(afIdx + 1);
+        QVERIFY(af.contains("volume=1.250"));
+        QVERIFY(af.contains("afade=t=in:st=0:d=0.400"));
+        QVERIFY(af.contains("afade=t=out:"));
+        QVERIFY(af.contains("loudnorm=I=-14:TP=-1.5:LRA=11"));
     }
 
-    void endToEndSwapCreatesValidVideo() {
+    void buildFfmpegArgsMixAndIsolatedVocals() {
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.audioPath = "/tmp/a.mp3";
+        opts.isolatedVocalsPath = "/tmp/stems/vocals.wav";
+        opts.tempOutputPath = "/tmp/.tmp.mp4";
+        opts.videoDuration = 12.0;
+        opts.videoHasAudio = true;
+        opts.originalVolume = 0.7;
+        opts.newAudioVolume = 0.5;
+        opts.fadeOut = true;
+        opts.normalizeLoudness = true;
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        QVERIFY(args.contains("/tmp/stems/vocals.wav"));
+        const int fcIdx = args.indexOf("-filter_complex");
+        QVERIFY(fcIdx >= 0 && fcIdx + 1 < args.size());
+        const QString fc = args.at(fcIdx + 1);
+        QVERIFY(fc.contains("[2:a:0]"));
+        QVERIFY(fc.contains("amix=inputs=2:duration=first:dropout_transition=0:normalize=0"));
+        QVERIFY(fc.contains("volume=0.700"));
+        QVERIFY(fc.contains("volume=0.500"));
+        QVERIFY(fc.contains("loudnorm=I=-14:TP=-1.5:LRA=11"));
+        QVERIFY(args.contains("[aout]"));
+        QVERIFY(args.contains("copy")); // Still lossless video when no trim/mask/enhance!
+    }
+
+    void clampMaskAndVideoFilterChain() {
+        MaskBox edgeBox;
+        edgeBox.x = 0;
+        edgeBox.y = 0;
+        edgeBox.w = 640;
+        edgeBox.h = 360;
+        const MaskBox clamped = Backend::clampMaskToVideo(edgeBox, 640, 360);
+        QCOMPARE(clamped.x, 1);
+        QCOMPARE(clamped.y, 1);
+        QCOMPARE(clamped.w, 638);
+        QCOMPARE(clamped.h, 358);
+
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.audioPath = "/tmp/a.mp3";
+        opts.tempOutputPath = "/tmp/.out.mp4";
+        opts.videoWidth = 720;
+        opts.videoHeight = 1280;
+        opts.videoDuration = 10.0;
+        opts.videoTrimStart = 2.0;
+        opts.videoTrimEnd = 8.0;
+        opts.enhanceVideo = true;
+
+        MaskBox timed;
+        timed.x = 50;
+        timed.y = 100;
+        timed.w = 200;
+        timed.h = 60;
+        timed.hasTimeRange = true;
+        timed.start = 3.0;
+        timed.end = 6.5;
+        opts.masks.append(timed);
+
+        const QString vf = Backend::buildVideoFilterChain(opts);
+        QVERIFY(vf.contains("delogo=x=50:y=100:w=200:h=60:enable='between(t,1.000,4.500)'"));
+        QVERIFY(vf.contains("hqdn3d=1.5:1.5:6:6"));
+        QVERIFY(vf.contains("flags=lanczos"));
+        QVERIFY(vf.contains("unsharp=5:5:0.7:5:5:0.0"));
+        QVERIFY(vf.contains("eq=contrast=1.04:saturation=1.06:brightness=0.01"));
+        QVERIFY(vf.indexOf("delogo=") < vf.indexOf("hqdn3d="));
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        QVERIFY(args.contains("-vf"));
+        QVERIFY(args.contains("libx264"));
+        QVERIFY(!args.contains("copy"));
+    }
+
+    void maskUndoRedoUpdatesLosslessState() {
+        Backend backend;
+        QVERIFY(backend.losslessVideo());
+        QVERIFY(!backend.canUndoMask());
+        QVERIFY(!backend.canRedoMask());
+
+        const QString id1 = backend.addMask(10, 20, 100, 40);
+        QVERIFY(!id1.isEmpty());
+        QCOMPARE(backend.masks().size(), 1);
+        QVERIFY(!backend.losslessVideo());
+        QVERIFY(backend.canUndoMask());
+
+        backend.updateMaskTime(id1, true, 1.0, 4.0);
+        QVERIFY(backend.masks().first().toMap().value("hasTimeRange").toBool());
+
+        backend.undoMask();
+        QVERIFY(!backend.masks().first().toMap().value("hasTimeRange").toBool());
+        QVERIFY(backend.canRedoMask());
+
+        backend.undoMask();
+        QCOMPARE(backend.masks().size(), 0);
+        QVERIFY(backend.losslessVideo());
+
+        backend.redoMask();
+        QCOMPARE(backend.masks().size(), 1);
+        QVERIFY(!backend.losslessVideo());
+
+        backend.clearMasks();
+        QCOMPARE(backend.masks().size(), 0);
+        QVERIFY(backend.losslessVideo());
+    }
+
+    void computePeaksFromPcmNormalizesBuckets() {
+        QByteArray pcm(200 * 2, '\0');
+        // Put a strong peak in the second half and smaller peak in the first half.
+        qint16 quiet = 8000;
+        qint16 loud = -32000;
+        std::memcpy(pcm.data() + 10 * 2, &quiet, sizeof(qint16));
+        std::memcpy(pcm.data() + 150 * 2, &loud, sizeof(qint16));
+
+        const QVariantList peaks = Backend::computePeaksFromPcm(pcm, 10);
+        QCOMPARE(peaks.size(), 10);
+        QVERIFY(peaks.at(0).toDouble() >= 0.2 && peaks.at(0).toDouble() <= 0.3);
+        QCOMPARE(peaks.at(7).toDouble(), 1.0);
+        QCOMPARE(peaks.at(3).toDouble(), 0.05); // silent bucket floor
+    }
+
+    void buildYtDlpArgsFormatsVideoAndAudio() {
+        const QStringList vArgs = Backend::buildYtDlpArgs("https://example.com/v", "/tmp/dl", "video");
+        QVERIFY(vArgs.contains("--no-playlist"));
+        QVERIFY(vArgs.contains("--print"));
+        QVERIFY(vArgs.contains("after_move:filepath"));
+        QVERIFY(vArgs.contains("--merge-output-format"));
+        QVERIFY(vArgs.contains("mp4"));
+
+        const QStringList aArgs = Backend::buildYtDlpArgs("https://example.com/a", "/tmp/dl", "audio");
+        QVERIFY(aArgs.contains("-x"));
+        QVERIFY(aArgs.contains("--audio-format"));
+        QVERIFY(aArgs.contains("m4a"));
+    }
+
+    void audioLibraryPersistsBookmarksAndFiltersFolder() {
+        QTemporaryDir dir;
+        const QString jsonPath = dir.filePath("library.json");
+        const QString musicDir = dir.filePath("tracks");
+        QDir().mkpath(musicDir + "/nasheeds");
+
+        write(musicDir + "/alpha.mp3", "dummy");
+        write(musicDir + "/nasheeds/golden_hour.m4a", "dummy");
+        write(musicDir + "/readme.txt", "ignore");
+
+        FakeFilePicker picker;
+        picker.nextFolderPath = musicDir;
+
+        {
+            AudioLibrary lib(&picker, jsonPath);
+            lib.addBookmark("Chorus Drop", musicDir + "/alpha.mp3", 66.5, 180.0);
+            // Updating nearly identical timestamp deduplicates instead of creating a duplicate.
+            lib.addBookmark("Chorus Drop v2", musicDir + "/alpha.mp3", 66.6, 180.0);
+            QCOMPARE(lib.bookmarks().size(), 1);
+            QCOMPARE(lib.bookmarks().first().toMap().value("label").toString(), QString("Chorus Drop v2"));
+
+            lib.pickPinnedFolder();
+            QCOMPARE(lib.pinnedFolder(), QFileInfo(musicDir).absoluteFilePath());
+            QCOMPARE(lib.folderItems().size(), 2);
+
+            lib.setFilterText("golden");
+            QCOMPARE(lib.folderItems().size(), 1);
+            QCOMPARE(lib.folderItems().first().toMap().value("name").toString(), QString("golden_hour.m4a"));
+        }
+
+        // Reload from disk to confirm atomic persistence.
+        AudioLibrary reloaded(nullptr, jsonPath);
+        QCOMPARE(reloaded.bookmarks().size(), 1);
+        QCOMPARE(reloaded.bookmarks().first().toMap().value("label").toString(), QString("Chorus Drop v2"));
+        QCOMPARE(reloaded.pinnedFolder(), QFileInfo(musicDir).absoluteFilePath());
+        QCOMPARE(reloaded.folderItems().size(), 2);
+
+        const QString id = reloaded.bookmarks().first().toMap().value("id").toString();
+        reloaded.removeBookmark(id);
+        QCOMPARE(reloaded.bookmarks().size(), 0);
+    }
+
+    void vocalIsolationReportsClearlyWhenToolMissing() {
+        Backend backend;
+        if (backend.vocalSeparatorAvailable())
+            QSKIP("demucs or audio-separator is installed on this host");
+
+        backend.setIsolateVocals(true);
+        QVERIFY(!backend.isolateVocals());
+        QVERIFY(backend.errorText().contains("uv tool install demucs"));
+    }
+
+    void endToEndSwapAndEnhancedTrimDelogoExport() {
         const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
         const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
         if (ffmpeg.isEmpty() || ffprobe.isEmpty())
@@ -64,12 +273,13 @@ private slots:
         QTemporaryDir dir;
         const QString vid = dir.filePath("clip.mp4");
         const QString aud = dir.filePath("music.mp4");
-        const QString out = dir.filePath("clip_dubbed.mp4");
+        const QString outLossless = dir.filePath("clip_dubbed.mp4");
+        const QString outEdited = dir.filePath("clip_edited.mp4");
 
-        // Synthesize a 2s silent-tone video and a 4s 440Hz audio video.
+        // Synthesize a 3s video with 220Hz tone and a 4s 880Hz audio video.
         QProcess p1;
-        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=2",
-                          "-f", "lavfi", "-i", "sine=frequency=220:duration=2",
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=3",
+                          "-f", "lavfi", "-i", "sine=frequency=220:duration=3",
                           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
         QVERIFY(p1.waitForFinished(15000));
         QCOMPARE(p1.exitCode(), 0);
@@ -86,20 +296,43 @@ private slots:
         QVERIFY(backend.setVideoPath(vid));
         QVERIFY(backend.setAudioPath(aud));
         QVERIFY(backend.canExport());
+        QVERIFY(backend.losslessVideo());
+        QCOMPARE(backend.videoWidth(), 320);
+        QCOMPARE(backend.videoHeight(), 240);
+        QVERIFY(backend.videoHasAudio());
+
+        // Wait briefly for async waveform extraction to populate audioPeaks.
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.audioPeaks().isEmpty(), 5000);
+
         QVERIFY(backend.setAudioStartFromText("0:01"));
         QCOMPARE(backend.audioStart(), 1.0);
 
+        // 1. Lossless swap
         QString err;
-        QVERIFY2(backend.exportToSync(out, &err), qPrintable(err));
-        QVERIFY(QFileInfo::exists(out));
+        QVERIFY2(backend.exportToSync(outLossless, &err), qPrintable(err));
+        const MediaProbe pLossless = Backend::probeFile(ffprobe, outLossless);
+        QVERIFY(pLossless.ok && pLossless.hasVideo && pLossless.hasAudio);
+        QCOMPARE(pLossless.width, 320);
+        QCOMPARE(pLossless.height, 240);
 
-        const MediaProbe probed = Backend::probeFile(ffprobe, out);
-        QVERIFY(probed.ok);
-        QVERIFY(probed.hasVideo);
-        QVERIFY(probed.hasAudio);
-        QCOMPARE(probed.width, 320);
-        QCOMPARE(probed.height, 240);
-        QVERIFY(probed.duration >= 1.8 && probed.duration <= 2.3);
+        // 2. Mixed audio + trim + edge mask + fade in/out + loudnorm + 1080p enhance
+        backend.setVideoTrim(0.5, 2.0);
+        backend.setOriginalVolume(0.35);
+        backend.setNewAudioVolume(1.1);
+        backend.setFadeIn(true);
+        backend.setFadeOut(true);
+        backend.setNormalizeLoudness(true);
+        backend.addMask(0, 0, 80, 40, true, 0.7, 1.8);
+        backend.setEnhanceVideo(true);
+        QVERIFY(!backend.losslessVideo());
+
+        QVERIFY2(backend.exportToSync(outEdited, &err), qPrintable(err));
+        const MediaProbe pEdited = Backend::probeFile(ffprobe, outEdited);
+        QVERIFY(pEdited.ok && pEdited.hasVideo && pEdited.hasAudio);
+        QCOMPARE(pEdited.height, 1080); // 4:3 320x240 upscaled to 1440x1080
+        QCOMPARE(pEdited.width, 1440);
+        QVERIFY2(pEdited.duration >= 1.2 && pEdited.duration <= 1.9,
+                 qPrintable(QString("Unexpected trimmed duration: %1").arg(pEdited.duration)));
     }
 
     void latestVideoFindsNewestInDirectory() {

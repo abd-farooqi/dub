@@ -17,6 +17,9 @@ public:
                   const QStringList &patterns, const QString &startDir,
                   Callback callback) override;
 
+    void openFolder(const QString &title, const QString &startDir,
+                    Callback callback) override;
+
     void saveFile(const QString &title, const QString &suggestedName,
                   const QString &startDir, Callback callback) override;
 

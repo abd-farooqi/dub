@@ -19,6 +19,9 @@ public:
                           const QStringList &patterns, const QString &startDir,
                           Callback callback) = 0;
 
+    virtual void openFolder(const QString &title, const QString &startDir,
+                            Callback callback) = 0;
+
     virtual void saveFile(const QString &title, const QString &suggestedName,
                           const QString &startDir, Callback callback) = 0;
 };

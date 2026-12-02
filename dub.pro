@@ -7,6 +7,7 @@ TEMPLATE = app
 HEADERS += \
     src/backend.h \
     src/filepicker.h \
+    src/library.h \
     src/portalfilepicker.h \
     src/theme.h \
     src/translator.h
@@ -14,6 +15,7 @@ HEADERS += \
 SOURCES += \
     src/main.cpp \
     src/backend.cpp \
+    src/library.cpp \
     src/portalfilepicker.cpp \
     src/theme.cpp \
     src/translator.cpp

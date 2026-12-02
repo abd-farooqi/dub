@@ -12,6 +12,7 @@
 #include <cstdio>
 
 #include "backend.h"
+#include "library.h"
 #include "portalfilepicker.h"
 #include "theme.h"
 #include "translator.h"
@@ -19,10 +20,24 @@
 namespace {
 
 int runCliSwap(int argc, char *argv[]) {
-    QString videoArg, audioArg, outArg, startArg;
-    bool fade = false;
+    QString videoArg, audioArg, outArg, startArg, trimStartArg, trimEndArg;
+    double origVol = 0.0;
+    double newVol = 1.0;
+    bool fadeIn = false;
+    bool fadeOut = false;
+    bool normalize = false;
+    bool enhance = false;
+    bool isolateVocals = false;
     bool json = false;
     QStringList pos;
+
+    const auto printUsage = [](FILE *stream) {
+        std::fprintf(stream,
+            "Usage: dub swap <video|latest> <audio-source> [--start TIME] [--out FILE]\n"
+            "       [--orig-vol 0..1] [--new-vol 0..1.5] [--fade-in] [--fade|--fade-out]\n"
+            "       [--normalize] [--enhance] [--isolate-vocals]\n"
+            "       [--trim-start TIME] [--trim-end TIME] [--json]\n");
+    };
 
     for (int i = 2; i < argc; ++i) {
         const QString a = QString::fromLocal8Bit(argv[i]);
@@ -30,13 +45,28 @@ int runCliSwap(int argc, char *argv[]) {
             startArg = QString::fromLocal8Bit(argv[++i]);
         } else if ((a == "-o" || a == "--out") && i + 1 < argc) {
             outArg = QString::fromLocal8Bit(argv[++i]);
-        } else if (a == "--fade") {
-            fade = true;
+        } else if (a == "--orig-vol" && i + 1 < argc) {
+            origVol = QString::fromLocal8Bit(argv[++i]).toDouble();
+        } else if (a == "--new-vol" && i + 1 < argc) {
+            newVol = QString::fromLocal8Bit(argv[++i]).toDouble();
+        } else if (a == "--trim-start" && i + 1 < argc) {
+            trimStartArg = QString::fromLocal8Bit(argv[++i]);
+        } else if (a == "--trim-end" && i + 1 < argc) {
+            trimEndArg = QString::fromLocal8Bit(argv[++i]);
+        } else if (a == "--fade-in") {
+            fadeIn = true;
+        } else if (a == "--fade" || a == "--fade-out") {
+            fadeOut = true;
+        } else if (a == "--normalize") {
+            normalize = true;
+        } else if (a == "--enhance") {
+            enhance = true;
+        } else if (a == "--isolate-vocals") {
+            isolateVocals = true;
         } else if (a == "--json") {
             json = true;
         } else if (a == "-h" || a == "--help") {
-            std::fprintf(stdout,
-                "Usage: dub swap <video|latest> <audio-source> [--start TIME] [--out FILE] [--fade] [--json]\n");
+            printUsage(stdout);
             return 0;
         } else {
             pos << a;
@@ -44,7 +74,7 @@ int runCliSwap(int argc, char *argv[]) {
     }
 
     if (pos.size() < 2) {
-        std::fprintf(stderr, "Usage: dub swap <video|latest> <audio-source> [--start TIME] [--out FILE] [--fade] [--json]\n");
+        printUsage(stderr);
         return 1;
     }
 
@@ -74,7 +104,30 @@ int runCliSwap(int argc, char *argv[]) {
             return 1;
         }
     }
-    backend.setFadeOut(fade);
+    if (!trimStartArg.isEmpty() || !trimEndArg.isEmpty()) {
+        bool okS = true, okE = true;
+        const double ts = trimStartArg.isEmpty() ? 0.0 : Backend::parseTime(trimStartArg, &okS);
+        const double te = trimEndArg.isEmpty() ? backend.videoDuration() : Backend::parseTime(trimEndArg, &okE);
+        if (!okS || !okE) {
+            std::fprintf(stderr, "Invalid trim range.\n");
+            return 1;
+        }
+        backend.setVideoTrim(ts, te);
+    }
+
+    backend.setOriginalVolume(origVol);
+    backend.setNewAudioVolume(newVol);
+    backend.setFadeIn(fadeIn);
+    backend.setFadeOut(fadeOut);
+    backend.setNormalizeLoudness(normalize);
+    backend.setEnhanceVideo(enhance);
+    if (isolateVocals) {
+        backend.setIsolateVocals(true);
+        if (!backend.isolateVocals()) {
+            std::fprintf(stderr, "%s\n", backend.errorText().toUtf8().constData());
+            return 1;
+        }
+    }
 
     const QString dest = outArg.isEmpty() ? Backend::defaultOutputPath(backend.videoPath()) : outArg;
     QString err;
@@ -88,7 +141,8 @@ int runCliSwap(int argc, char *argv[]) {
         obj.insert("video", backend.videoPath());
         obj.insert("audio", backend.audioPath());
         obj.insert("audioStart", backend.audioStart());
-        obj.insert("duration", backend.videoDuration());
+        obj.insert("duration", backend.effectiveDuration());
+        obj.insert("losslessVideo", backend.losslessVideo());
         obj.insert("output", backend.outputPath());
         std::fprintf(stdout, "%s\n", QJsonDocument(obj).toJson(QJsonDocument::Compact).constData());
     } else {
@@ -106,7 +160,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("dub");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
     app.setDesktopFileName("dub");
     app.setWindowIcon(QIcon::fromTheme("dub"));
 
@@ -121,6 +175,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     PortalFilePicker picker;
     Backend backend(&picker);
+    AudioLibrary library(&picker);
 
     // Allow launching with 1 or 2 files: `dub video.mp4 [audio.mp4]`
     const QStringList args = app.arguments();
@@ -134,6 +189,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("library", &library);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

@@ -8,11 +8,13 @@ INCLUDEPATH += ../src
 HEADERS += \
     ../src/backend.h \
     ../src/filepicker.h \
+    ../src/library.h \
     ../src/theme.h \
     ../src/translator.h
 
 SOURCES += \
     dub_tests.cpp \
     ../src/backend.cpp \
+    ../src/library.cpp \
     ../src/theme.cpp \
     ../src/translator.cpp

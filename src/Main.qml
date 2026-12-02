@@ -6,10 +6,10 @@ import QtMultimedia
 
 ApplicationWindow {
     id: win
-    width: 920
-    height: 600
-    minimumWidth: 720
-    minimumHeight: 500
+    width: 1080
+    height: 740
+    minimumWidth: 860
+    minimumHeight: 650
     visible: true
     title: qsTr("Dub")
     color: "#0e0e10"
@@ -19,32 +19,134 @@ ApplicationWindow {
     Material.roundedScale: theme.radius
 
     property bool helpVisible: false
-    property bool previewPlaying: audioPreview.playbackState === MediaPlayer.PlayingState
+    property bool libraryOpen: false
+    property bool urlDialogOpen: false
+    property string urlDialogTarget: "video"
+    property bool bookmarkDialogOpen: false
+    property bool maskMode: false
+    property string selectedMaskId: ""
+    property bool videoHasFrame: false
 
-    function togglePreview() {
+    property bool modalOpen: helpVisible || libraryOpen || urlDialogOpen || bookmarkDialogOpen
+    property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
+                                  audioPreview.playbackState === MediaPlayer.PlayingState
+
+    function typingInField() {
+        var f = win.activeFocusItem
+        return f !== null && f.cursorPosition !== undefined
+    }
+
+    function shortcutAllowed() {
+        return !win.modalOpen && !win.typingInField()
+    }
+
+    function selectedMaskObj() {
+        if (selectedMaskId === "")
+            return null
+        var list = backend.masks
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].id === selectedMaskId)
+                return list[i]
+        }
+        return null
+    }
+
+    function openUrlDialog(target) {
+        urlDialogTarget = target
+        urlInput.text = ""
+        urlDialogOpen = true
+        urlInput.forceActiveFocus()
+    }
+
+    function openBookmarkDialog() {
         if (!backend.hasAudio)
             return
-        if (previewPlaying) {
-            audioPreview.stop()
-        } else {
+        bookmarkLabelInput.text = backend.audioName.replace(/\.[^.]+$/, "")
+        bookmarkDialogOpen = true
+        bookmarkLabelInput.forceActiveFocus()
+        bookmarkLabelInput.selectAll()
+    }
+
+    function startSyncedPreview() {
+        if (!backend.hasVideo && !backend.hasAudio)
+            return
+        if (backend.hasVideo) {
+            videoPlayer.source = backend.videoUrl
+            videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+            videoPlayer.play()
+        }
+        if (backend.hasAudio) {
             audioPreview.source = backend.audioUrl
             audioPreview.position = Math.round(backend.audioStart * 1000)
             audioPreview.play()
         }
     }
 
+    function togglePreview() {
+        if (!backend.hasVideo && !backend.hasAudio)
+            return
+        if (previewPlaying)
+            stopPreview()
+        else
+            startSyncedPreview()
+    }
+
     function stopPreview() {
+        if (videoPlayer.playbackState !== MediaPlayer.StoppedState)
+            videoPlayer.stop()
         if (audioPreview.playbackState !== MediaPlayer.StoppedState)
             audioPreview.stop()
     }
 
     MediaPlayer {
-        id: audioPreview
-        audioOutput: AudioOutput { volume: 1.0 }
+        id: videoPlayer
+        videoOutput: videoCanvas.videoOutput
+        audioOutput: AudioOutput {
+            volume: backend.originalVolume
+            muted: backend.originalVolume <= 0.001
+        }
+        onPlaybackStateChanged: {
+            if (playbackState === MediaPlayer.PlayingState)
+                win.videoHasFrame = true
+        }
         onPositionChanged: {
-            if (backend.hasVideo && backend.videoDuration > 0.5 &&
-                position >= Math.round((backend.audioStart + backend.videoDuration) * 1000)) {
-                stop()
+            if (playbackState !== MediaPlayer.PlayingState)
+                return
+            var trimEndMs = Math.round((backend.videoTrimEnd > backend.videoTrimStart
+                                        ? backend.videoTrimEnd : backend.videoDuration) * 1000)
+            if (trimEndMs > 500 && position >= trimEndMs)
+                win.stopPreview()
+        }
+        onMediaStatusChanged: {
+            if (mediaStatus === MediaPlayer.EndOfMedia)
+                win.stopPreview()
+        }
+    }
+
+    MediaPlayer {
+        id: audioPreview
+        audioOutput: AudioOutput {
+            volume: Math.min(1.0, backend.newAudioVolume)
+            muted: backend.newAudioVolume <= 0.001
+        }
+        onPositionChanged: {
+            if (playbackState !== MediaPlayer.PlayingState)
+                return
+            // When previewing audio alone, stop after effective video duration if a video is loaded.
+            if (!backend.hasVideo)
+                return
+            var dur = backend.effectiveDuration
+            if (videoPlayer.playbackState !== MediaPlayer.PlayingState && dur > 0.5 &&
+                position >= Math.round((backend.audioStart + dur) * 1000)) {
+                win.stopPreview()
+            }
+        }
+        onMediaStatusChanged: {
+            // Loop replacement audio seamlessly while target video is still playing.
+            if (mediaStatus === MediaPlayer.EndOfMedia &&
+                videoPlayer.playbackState === MediaPlayer.PlayingState) {
+                audioPreview.position = 0
+                audioPreview.play()
             }
         }
     }
@@ -52,31 +154,67 @@ ApplicationWindow {
     Connections {
         target: backend
         function onStateChanged() {
-            if (!backend.hasAudio || backend.exporting)
+            if (backend.exporting || (!backend.hasVideo && !backend.hasAudio))
                 win.stopPreview()
+            if (!backend.hasVideo) {
+                win.maskMode = false
+                win.selectedMaskId = ""
+                win.videoHasFrame = false
+            }
         }
         function onAudioStartChanged() {
-            if (win.previewPlaying)
+            if (win.previewPlaying && backend.hasAudio) {
                 audioPreview.position = Math.round(backend.audioStart * 1000)
+                if (backend.hasVideo && videoPlayer.playbackState === MediaPlayer.PlayingState)
+                    videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+            }
+        }
+        function onTrimChanged() {
+            if (win.previewPlaying && backend.hasVideo) {
+                videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+                if (backend.hasAudio)
+                    audioPreview.position = Math.round(backend.audioStart * 1000)
+            }
+        }
+        function onMasksChanged() {
+            if (win.selectedMaskId !== "" && win.selectedMaskObj() === null)
+                win.selectedMaskId = ""
         }
     }
 
     // Keyboard-first shortcuts (Omarchy convention)
-    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
-    Shortcut { sequence: "Escape"; context: Qt.ApplicationShortcut; onActivated: { if (win.helpVisible) win.helpVisible = false; else win.stopPreview() } }
-    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) { win.stopPreview(); Qt.quit() } } }
-    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.pickVideo() } }
-    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.pickAudio() } }
-    Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.loadLatestDownload() } }
-    Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) win.togglePreview() } }
-    Shortcut { sequence: "["; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.nudgeAudioStart(-1) } }
-    Shortcut { sequence: "]"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.nudgeAudioStart(1) } }
-    Shortcut { sequence: "Shift+["; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.nudgeAudioStart(-5) } }
-    Shortcut { sequence: "Shift+]"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) backend.nudgeAudioStart(5) } }
-    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus && !win.helpVisible && backend.canExport) backend.exportDefault() } }
+    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField()) win.helpVisible = !win.helpVisible } }
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.helpVisible) win.helpVisible = false
+            else if (win.urlDialogOpen) win.urlDialogOpen = false
+            else if (win.bookmarkDialogOpen) win.bookmarkDialogOpen = false
+            else if (win.libraryOpen) win.libraryOpen = false
+            else if (win.maskMode) { win.maskMode = false; win.selectedMaskId = "" }
+            else win.stopPreview()
+        }
+    }
+    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) { win.stopPreview(); Qt.quit() } } }
+    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.pickVideo() } }
+    Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.pickAudio() } }
+    Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.loadLatestDownload() } }
+    Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.togglePreview() } }
+    Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.maskMode = !win.maskMode } }
+    Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
+    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) win.libraryOpen = !win.libraryOpen } }
+    Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.openUrlDialog(backend.hasVideo ? "audio" : "video") } }
+    Shortcut { sequence: "["; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(-1) } }
+    Shortcut { sequence: "]"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(1) } }
+    Shortcut { sequence: "Shift+["; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(-5) } }
+    Shortcut { sequence: "Shift+]"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(5) } }
+    Shortcut { sequence: "Space"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.canExport) backend.exportDefault() } }
     Shortcut { sequences: [StandardKey.Save]; context: Qt.ApplicationShortcut; onActivated: { if (backend.canExport) backend.exportAs() } }
-    Shortcut { sequence: "O"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus && backend.outputPath !== "") backend.openOutputFile() } }
-    Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; onActivated: { if (!startInput.activeFocus) { win.stopPreview(); backend.clearAll() } } }
+    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && backend.canUndoMask) backend.undoMask() } }
+    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && backend.canRedoMask) backend.redoMask() } }
+    Shortcut { sequence: "O"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.outputPath !== "") backend.openOutputFile() } }
+    Shortcut { sequence: "R"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) { win.stopPreview(); backend.clearAll() } } }
 
     Item {
         anchors.fill: parent
@@ -85,13 +223,13 @@ ApplicationWindow {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 24
-            spacing: 18
+            anchors.margins: 20
+            spacing: 14
 
             // Top bar
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 12
+                spacing: 8
 
                 ColumnLayout {
                     spacing: 2
@@ -102,8 +240,8 @@ ApplicationWindow {
                         color: "#f4f4f6"
                     }
                     Label {
-                        text: qsTr("Replace a video's audio with another video or music file")
-                        font.pixelSize: 13
+                        text: qsTr("Replace, mix, and clean video audio")
+                        font.pixelSize: 12
                         color: "#8e8e98"
                     }
                 }
@@ -111,9 +249,27 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 Button {
+                    text: qsTr("Library")
+                    flat: true
+                    enabled: !backend.exporting
+                    onClicked: win.libraryOpen = true
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Saved audio timestamps & pinned folder (S)")
+                }
+
+                Button {
+                    text: qsTr("Paste URL")
+                    flat: true
+                    enabled: !backend.exporting && !backend.downloading
+                    onClicked: win.openUrlDialog(backend.hasVideo ? "audio" : "video")
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Download video or audio via yt-dlp (U)")
+                }
+
+                Button {
                     text: qsTr("Latest Download")
                     flat: true
-                    enabled: !backend.exporting && backend.toolsAvailable
+                    enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
                     onClicked: backend.loadLatestDownload()
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Load newest video from Downloads (L)")
@@ -123,14 +279,14 @@ ApplicationWindow {
                     text: qsTr("Reset")
                     flat: true
                     visible: backend.hasVideo || backend.hasAudio
-                    enabled: !backend.exporting
+                    enabled: !backend.exporting && !backend.downloading
                     onClicked: { win.stopPreview(); backend.clearAll() }
                 }
 
                 Button {
                     text: "?"
                     flat: true
-                    implicitWidth: 38
+                    implicitWidth: 36
                     onClicked: win.helpVisible = !win.helpVisible
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Keyboard shortcuts (?)")
@@ -141,7 +297,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 visible: !backend.toolsAvailable
-                implicitHeight: missingLabel.implicitHeight + 20
+                implicitHeight: missingLabel.implicitHeight + 18
                 radius: theme.radius
                 color: "#2b1619"
                 border.color: "#7f2d36"
@@ -150,11 +306,49 @@ ApplicationWindow {
                 Label {
                     id: missingLabel
                     anchors.fill: parent
-                    anchors.margins: 10
+                    anchors.margins: 9
                     text: backend.errorText
                     color: "#ff9aa2"
                     font.pixelSize: 13
                     wrapMode: Text.WordWrap
+                }
+            }
+
+            // Active URL download banner
+            Rectangle {
+                Layout.fillWidth: true
+                visible: backend.downloading
+                implicitHeight: 40
+                radius: theme.radius
+                color: "#181d27"
+                border.color: theme.accent
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 8
+                    spacing: 10
+
+                    BusyIndicator {
+                        running: backend.downloading
+                        implicitWidth: 20
+                        implicitHeight: 20
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: backend.statusText
+                        font.pixelSize: 12
+                        color: "#e6e6eb"
+                        elide: Text.ElideRight
+                    }
+
+                    Button {
+                        text: qsTr("Cancel")
+                        flat: true
+                        onClicked: backend.cancelDownload()
+                    }
                 }
             }
 
@@ -186,11 +380,14 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 12
+                        anchors.margins: 16
+                        spacing: 10
 
+                        // Video header + badges
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
+
                             Label {
                                 text: qsTr("1. TARGET VIDEO")
                                 font.pixelSize: 11
@@ -198,24 +395,49 @@ ApplicationWindow {
                                 font.letterSpacing: 0.8
                                 color: "#8e8e98"
                             }
+
                             Item { Layout.fillWidth: true }
+
                             Rectangle {
                                 visible: backend.hasVideo
                                 radius: Math.min(4, theme.radius)
-                                color: "#271b1d"
-                                implicitWidth: muteTag.implicitWidth + 14
+                                color: backend.losslessVideo ? "#16261d" : "#242015"
+                                implicitWidth: codecTag.implicitWidth + 12
                                 implicitHeight: 22
                                 Label {
-                                    id: muteTag
+                                    id: codecTag
                                     anchors.centerIn: parent
-                                    text: qsTr("Audio removed")
+                                    text: backend.losslessVideo ? qsTr("Lossless copy") : qsTr("Re-encode")
                                     font.pixelSize: 11
-                                    color: "#f28b82"
+                                    color: backend.losslessVideo ? "#86efac" : theme.accent
+                                }
+                            }
+
+                            Rectangle {
+                                visible: backend.hasVideo
+                                radius: Math.min(4, theme.radius)
+                                color: backend.originalVolume <= 0.001 ? "#271b1d" : "#1c2432"
+                                implicitWidth: origTag.implicitWidth + 12
+                                implicitHeight: 22
+                                Label {
+                                    id: origTag
+                                    anchors.centerIn: parent
+                                    text: {
+                                        var _ = translator.language
+                                        if (backend.originalVolume <= 0.001)
+                                            return qsTr("Audio muted")
+                                        var pct = Math.round(backend.originalVolume * 100)
+                                        return backend.isolateVocals
+                                            ? qsTr("Speech %1%").arg(pct)
+                                            : qsTr("Original %1%").arg(pct)
+                                    }
+                                    font.pixelSize: 11
+                                    color: backend.originalVolume <= 0.001 ? "#f28b82" : "#93c5fd"
                                 }
                             }
                         }
 
-                        // Empty state
+                        // Empty video state
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -223,13 +445,13 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: Math.min(parent.width - 24, 280)
+                                width: Math.min(parent.width - 24, 300)
                                 spacing: 10
 
                                 Rectangle {
                                     Layout.alignment: Qt.AlignHCenter
-                                    width: 56
-                                    height: 56
+                                    width: 54
+                                    height: 54
                                     radius: Math.min(12, theme.radius + 4)
                                     color: "#1f1f26"
                                     border.color: "#2e2e38"
@@ -254,7 +476,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Its original audio will be stripped while keeping video quality lossless.")
+                                    text: qsTr("Lossless copy by default — or trim, mask logos, and upscale to 1080p.")
                                     font.pixelSize: 12
                                     color: "#7f7f8a"
                                     wrapMode: Text.WordWrap
@@ -262,16 +484,16 @@ ApplicationWindow {
 
                                 RowLayout {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    spacing: 8
+                                    Layout.topMargin: 4
+                                    spacing: 6
 
                                     Button {
                                         id: chooseVideoBtn
                                         text: qsTr("Choose Video")
-                                        enabled: !backend.exporting && backend.toolsAvailable
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
                                         onClicked: backend.pickVideo()
-                                        leftPadding: 16
-                                        rightPadding: 16
+                                        leftPadding: 14
+                                        rightPadding: 14
                                         background: Rectangle {
                                             radius: theme.radius
                                             color: chooseVideoBtn.down ? "#2f2f3b" : chooseVideoBtn.hovered ? "#282832" : "#21212a"
@@ -283,76 +505,305 @@ ApplicationWindow {
                                     Button {
                                         text: qsTr("Latest")
                                         flat: true
-                                        enabled: !backend.exporting && backend.toolsAvailable
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
                                         onClicked: backend.loadLatestDownload()
+                                    }
+
+                                    Button {
+                                        text: qsTr("URL")
+                                        flat: true
+                                        enabled: !backend.exporting && !backend.downloading
+                                        onClicked: win.openUrlDialog("video")
                                     }
                                 }
                             }
                         }
 
-                        // Loaded video preview state
+                        // Loaded video workspace
                         ColumnLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: backend.hasVideo
-                            spacing: 12
+                            spacing: 8
 
-                            Rectangle {
+                            VideoPreviewCanvas {
+                                id: videoCanvas
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: Math.min(6, theme.radius)
-                                color: "#0b0b0d"
-                                clip: true
-
-                                Image {
-                                    anchors.fill: parent
-                                    anchors.margins: 4
-                                    source: backend.videoThumbUrl
-                                    fillMode: Image.PreserveAspectFit
-                                    smooth: true
-                                    cache: false
+                                Layout.minimumHeight: 200
+                                thumbUrl: backend.videoThumbUrl
+                                videoWidth: backend.videoWidth
+                                videoHeight: backend.videoHeight
+                                masks: backend.masks
+                                maskMode: win.maskMode
+                                selectedMaskId: win.selectedMaskId
+                                playing: videoPlayer.playbackState === MediaPlayer.PlayingState
+                                hasVideoFrame: win.videoHasFrame
+                                currentSeconds: videoPlayer.position / 1000.0
+                                interactive: !backend.exporting
+                                accentColor: theme.accent
+                                onTogglePlayback: win.togglePreview()
+                                onMaskCreated: function(x, y, w, h) {
+                                    var id = backend.addMask(x, y, w, h)
+                                    if (id !== "")
+                                        win.selectedMaskId = id
+                                }
+                                onMaskSelected: function(maskId) { win.selectedMaskId = maskId }
+                                onMaskRemoveRequested: function(maskId) {
+                                    backend.removeMask(maskId)
+                                    if (win.selectedMaskId === maskId)
+                                        win.selectedMaskId = ""
                                 }
                             }
 
-                            ColumnLayout {
+                            // Quick video trim slider
+                            RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: 8
 
                                 Label {
-                                    Layout.fillWidth: true
-                                    text: backend.videoName
-                                    font.pixelSize: 14
-                                    font.weight: Font.Medium
-                                    color: "#f4f4f6"
-                                    elide: Text.ElideMiddle
+                                    text: qsTr("Trim")
+                                    font.pixelSize: 11
+                                    color: "#8e8e98"
                                 }
 
-                                RowLayout {
+                                RangeSlider {
+                                    id: trimSlider
                                     Layout.fillWidth: true
-                                    spacing: 10
+                                    implicitHeight: 30
+                                    from: 0
+                                    to: Math.max(0.5, backend.videoDuration)
+                                    first.value: backend.videoTrimStart
+                                    second.value: backend.videoTrimEnd > 0 ? backend.videoTrimEnd : backend.videoDuration
+                                    enabled: !backend.exporting && backend.videoDuration > 0.6
+                                    first.onMoved: backend.setVideoTrim(first.value, second.value)
+                                    second.onMoved: backend.setVideoTrim(first.value, second.value)
+                                }
+
+                                Label {
+                                    text: {
+                                        var _ = translator.language
+                                        return qsTr("%1 – %2")
+                                            .arg(backend.formatTime(backend.videoTrimStart))
+                                            .arg(backend.formatTime(backend.videoTrimEnd > 0 ? backend.videoTrimEnd : backend.videoDuration))
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: backend.hasVideoTrim ? theme.accent : "#8e8e98"
+                                }
+
+                                Button {
+                                    text: qsTr("Reset")
+                                    flat: true
+                                    visible: backend.hasVideoTrim
+                                    implicitHeight: 28
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    enabled: !backend.exporting
+                                    onClicked: backend.resetVideoTrim()
+                                }
+                            }
+
+                            // Selected mask timing strip (shown only when a mask is selected)
+                            Rectangle {
+                                id: maskTimingBar
+                                property var activeMask: {
+                                    var _ = backend.masks
+                                    return win.selectedMaskObj()
+                                }
+                                Layout.fillWidth: true
+                                visible: activeMask !== null
+                                implicitHeight: 38
+                                radius: Math.min(4, theme.radius)
+                                color: "#1c1c24"
+                                border.color: "#323240"
+                                border.width: 1
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 6
+                                    spacing: 6
 
                                     Label {
-                                        text: (backend.videoResolution !== "" ? backend.videoResolution + "  ·  " : "") +
-                                              backend.formatTime(backend.videoDuration)
-                                        font.pixelSize: 12
+                                        text: maskTimingBar.activeMask
+                                            ? qsTr("Mask %1×%2").arg(maskTimingBar.activeMask.w).arg(maskTimingBar.activeMask.h)
+                                            : ""
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        color: theme.accent
+                                    }
+
+                                    CheckBox {
+                                        id: maskTimedCheck
+                                        text: qsTr("Time range")
+                                        checked: maskTimingBar.activeMask ? maskTimingBar.activeMask.hasTimeRange : false
+                                        font.pixelSize: 11
+                                        onToggled: {
+                                            if (!maskTimingBar.activeMask) return
+                                            var s = checked ? backend.videoTrimStart : 0
+                                            var e = checked ? Math.min(backend.videoDuration, s + Math.min(3.0, backend.effectiveDuration)) : 0
+                                            backend.updateMaskTime(maskTimingBar.activeMask.id, checked, s, e)
+                                        }
+                                    }
+
+                                    TextField {
+                                        id: maskStartField
+                                        visible: maskTimedCheck.checked
+                                        Layout.preferredWidth: 58
+                                        implicitHeight: 28
+                                        font.pixelSize: 11
+                                        text: maskTimingBar.activeMask ? backend.formatTime(maskTimingBar.activeMask.start) : "0:00"
+                                        onEditingFinished: {
+                                            if (!maskTimingBar.activeMask) return
+                                            var parsedS = win.parseSimpleTime(text, maskTimingBar.activeMask.start)
+                                            var parsedE = win.parseSimpleTime(maskEndField.text, maskTimingBar.activeMask.end)
+                                            backend.updateMaskTime(maskTimingBar.activeMask.id, true, parsedS, Math.max(parsedS + 0.2, parsedE))
+                                        }
+                                    }
+
+                                    Label {
+                                        visible: maskTimedCheck.checked
+                                        text: "–"
+                                        font.pixelSize: 11
                                         color: "#8e8e98"
+                                    }
+
+                                    TextField {
+                                        id: maskEndField
+                                        visible: maskTimedCheck.checked
+                                        Layout.preferredWidth: 58
+                                        implicitHeight: 28
+                                        font.pixelSize: 11
+                                        text: maskTimingBar.activeMask ? backend.formatTime(maskTimingBar.activeMask.end) : "0:00"
+                                        onEditingFinished: {
+                                            if (!maskTimingBar.activeMask) return
+                                            var parsedS = win.parseSimpleTime(maskStartField.text, maskTimingBar.activeMask.start)
+                                            var parsedE = win.parseSimpleTime(text, maskTimingBar.activeMask.end)
+                                            backend.updateMaskTime(maskTimingBar.activeMask.id, true, parsedS, Math.max(parsedS + 0.2, parsedE))
+                                        }
                                     }
 
                                     Item { Layout.fillWidth: true }
 
                                     Button {
-                                        text: qsTr("Change")
+                                        text: qsTr("Remove")
                                         flat: true
-                                        enabled: !backend.exporting
-                                        onClicked: backend.pickVideo()
+                                        implicitHeight: 28
+                                        onClicked: {
+                                            if (maskTimingBar.activeMask)
+                                                backend.removeMask(maskTimingBar.activeMask.id)
+                                        }
                                     }
+                                }
+                            }
+
+                            // Video tools row: Mask Logo + Undo/Redo + Enhance 1080p
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Button {
+                                    id: maskToggleBtn
+                                    text: backend.masks.length > 0
+                                        ? qsTr("Mask Logo (%1)").arg(backend.masks.length)
+                                        : qsTr("Mask Logo")
+                                    enabled: !backend.exporting
+                                    implicitHeight: 32
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    onClicked: win.maskMode = !win.maskMode
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Draw rectangles to remove logos or captions (M)")
+                                    contentItem: Label {
+                                        text: maskToggleBtn.text
+                                        font.pixelSize: 12
+                                        font.weight: win.maskMode ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: win.maskMode ? theme.accentForeground : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: win.maskMode ? theme.accent : (maskToggleBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: win.maskMode ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
+                                Button {
+                                    text: "↶"
+                                    flat: true
+                                    visible: backend.canUndoMask || backend.masks.length > 0
+                                    enabled: !backend.exporting && backend.canUndoMask
+                                    implicitWidth: 32
+                                    implicitHeight: 32
+                                    onClicked: backend.undoMask()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Undo mask (Ctrl+Z)")
+                                }
+
+                                Button {
+                                    text: "↷"
+                                    flat: true
+                                    visible: backend.canRedoMask
+                                    enabled: !backend.exporting && backend.canRedoMask
+                                    implicitWidth: 32
+                                    implicitHeight: 32
+                                    onClicked: backend.redoMask()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Redo mask (Ctrl+Shift+Z)")
+                                }
+
+                                CheckBox {
+                                    text: qsTr("Enhance & 1080p")
+                                    checked: backend.enhanceVideo
+                                    enabled: !backend.exporting
+                                    font.pixelSize: 12
+                                    onToggled: backend.enhanceVideo = checked
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Denoise, Lanczos 1080p upscale, sharpen, and clarity boost")
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            // Video filename + actions row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.videoName
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        color: "#f4f4f6"
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Label {
+                                        text: (backend.videoResolution !== "" ? backend.videoResolution + "  ·  " : "") +
+                                              backend.formatTime(backend.effectiveDuration)
+                                        font.pixelSize: 11
+                                        color: "#8e8e98"
+                                    }
+                                }
+
+                                Button {
+                                    text: qsTr("Change")
+                                    flat: true
+                                    enabled: !backend.exporting && !backend.downloading
+                                    onClicked: backend.pickVideo()
                                 }
                             }
                         }
                     }
                 }
 
-                // RIGHT CARD: Audio Source
+                // RIGHT CARD: Audio Source & Mix
                 Rectangle {
                     id: audioCard
                     Layout.fillWidth: true
@@ -374,11 +825,14 @@ ApplicationWindow {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 18
-                        spacing: 12
+                        anchors.margins: 16
+                        spacing: 10
 
+                        // Audio header + loop badge
                         RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
+
                             Label {
                                 text: qsTr("2. NEW AUDIO SOURCE")
                                 font.pixelSize: 11
@@ -386,13 +840,15 @@ ApplicationWindow {
                                 font.letterSpacing: 0.8
                                 color: "#8e8e98"
                             }
+
                             Item { Layout.fillWidth: true }
+
                             Rectangle {
                                 visible: backend.hasAudio && backend.hasVideo && backend.audioDuration > 0 &&
-                                         (backend.audioDuration - backend.audioStart) < backend.videoDuration
+                                         (backend.audioDuration - backend.audioStart) < backend.effectiveDuration
                                 radius: Math.min(4, theme.radius)
                                 color: "#1d2430"
-                                implicitWidth: loopTag.implicitWidth + 14
+                                implicitWidth: loopTag.implicitWidth + 12
                                 implicitHeight: 22
                                 Label {
                                     id: loopTag
@@ -404,7 +860,7 @@ ApplicationWindow {
                             }
                         }
 
-                        // Empty state
+                        // Empty audio state
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -412,13 +868,13 @@ ApplicationWindow {
 
                             ColumnLayout {
                                 anchors.centerIn: parent
-                                width: Math.min(parent.width - 24, 280)
+                                width: Math.min(parent.width - 24, 300)
                                 spacing: 10
 
                                 Rectangle {
                                     Layout.alignment: Qt.AlignHCenter
-                                    width: 56
-                                    height: 56
+                                    width: 54
+                                    height: 54
                                     radius: Math.min(12, theme.radius + 4)
                                     color: "#1f1f26"
                                     border.color: "#2e2e38"
@@ -443,26 +899,44 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Audio is extracted from MP4, MKV, MOV, MP3, WAV, or Opus and matched to the video length.")
+                                    text: qsTr("Scrub the waveform to pick the exact drop, mix with original speech, or load a saved bookmark.")
                                     font.pixelSize: 12
                                     color: "#7f7f8a"
                                     wrapMode: Text.WordWrap
                                 }
 
-                                Button {
-                                    id: chooseAudioBtn
+                                RowLayout {
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.topMargin: 6
-                                    text: qsTr("Choose Audio")
-                                    enabled: !backend.exporting && backend.toolsAvailable
-                                    onClicked: backend.pickAudio()
-                                    leftPadding: 16
-                                    rightPadding: 16
-                                    background: Rectangle {
-                                        radius: theme.radius
-                                        color: chooseAudioBtn.down ? "#2f2f3b" : chooseAudioBtn.hovered ? "#282832" : "#21212a"
-                                        border.color: "#343440"
-                                        border.width: 1
+                                    Layout.topMargin: 4
+                                    spacing: 6
+
+                                    Button {
+                                        id: chooseAudioBtn
+                                        text: qsTr("Choose Audio")
+                                        enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
+                                        onClicked: backend.pickAudio()
+                                        leftPadding: 14
+                                        rightPadding: 14
+                                        background: Rectangle {
+                                            radius: theme.radius
+                                            color: chooseAudioBtn.down ? "#2f2f3b" : chooseAudioBtn.hovered ? "#282832" : "#21212a"
+                                            border.color: "#343440"
+                                            border.width: 1
+                                        }
+                                    }
+
+                                    Button {
+                                        text: qsTr("Library")
+                                        flat: true
+                                        enabled: !backend.exporting
+                                        onClicked: win.libraryOpen = true
+                                    }
+
+                                    Button {
+                                        text: qsTr("URL")
+                                        flat: true
+                                        enabled: !backend.exporting && !backend.downloading
+                                        onClicked: win.openUrlDialog("audio")
                                     }
                                 }
                             }
@@ -473,7 +947,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             visible: backend.hasAudio
-                            spacing: 14
+                            spacing: 10
 
                             // Audio file badge
                             Rectangle {
@@ -482,36 +956,55 @@ ApplicationWindow {
                                 color: "#1c1c22"
                                 border.color: "#2a2a33"
                                 border.width: 1
-                                implicitHeight: audioMetaCol.implicitHeight + 24
+                                implicitHeight: audioMetaRow.implicitHeight + 18
 
-                                ColumnLayout {
-                                    id: audioMetaCol
+                                RowLayout {
+                                    id: audioMetaRow
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 4
+                                    anchors.margins: 9
+                                    spacing: 8
 
-                                    Label {
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        text: backend.audioName
-                                        font.pixelSize: 14
-                                        font.weight: Font.Medium
-                                        color: "#f4f4f6"
-                                        elide: Text.ElideMiddle
+                                        spacing: 2
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: backend.audioName
+                                            font.pixelSize: 13
+                                            font.weight: Font.Medium
+                                            color: "#f4f4f6"
+                                            elide: Text.ElideMiddle
+                                        }
+                                        Label {
+                                            text: (backend.audioInfo !== "" ? backend.audioInfo + "  ·  " : "") +
+                                                  backend.formatTime(backend.audioDuration)
+                                            font.pixelSize: 11
+                                            color: "#8e8e98"
+                                        }
                                     }
 
-                                    Label {
-                                        text: (backend.audioInfo !== "" ? backend.audioInfo + "  ·  " : "") +
-                                              backend.formatTime(backend.audioDuration)
-                                        font.pixelSize: 12
-                                        color: "#8e8e98"
+                                    Button {
+                                        text: qsTr("★ Save")
+                                        flat: true
+                                        enabled: !backend.exporting
+                                        onClicked: win.openBookmarkDialog()
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: qsTr("Bookmark audio & start timestamp (B)")
+                                    }
+
+                                    Button {
+                                        text: qsTr("Change")
+                                        flat: true
+                                        enabled: !backend.exporting && !backend.downloading
+                                        onClicked: backend.pickAudio()
                                     }
                                 }
                             }
 
-                            // Start time picker + preview
+                            // Interactive Waveform Scrubber
                             ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                spacing: 6
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -525,8 +1018,8 @@ ApplicationWindow {
                                         text: {
                                             var _ = translator.language
                                             var startStr = backend.formatTime(backend.audioStart)
-                                            if (backend.hasVideo && backend.videoDuration > 0) {
-                                                var endSec = Math.min(backend.audioDuration, backend.audioStart + backend.videoDuration)
+                                            if (backend.hasVideo && backend.effectiveDuration > 0) {
+                                                var endSec = Math.min(backend.audioDuration, backend.audioStart + backend.effectiveDuration)
                                                 return qsTr("%1 → %2").arg(startStr).arg(backend.formatTime(endSec))
                                             }
                                             return startStr
@@ -537,23 +1030,31 @@ ApplicationWindow {
                                     }
                                 }
 
-                                Slider {
-                                    id: startSlider
+                                WaveformScrubber {
                                     Layout.fillWidth: true
-                                    from: 0
-                                    to: Math.max(1, backend.audioDuration - 0.5)
-                                    value: backend.audioStart
-                                    enabled: !backend.exporting && backend.audioDuration > 1
-                                    onMoved: backend.audioStart = value
+                                    Layout.preferredHeight: 66
+                                    peaks: backend.audioPeaks
+                                    loading: backend.waveformLoading
+                                    duration: backend.audioDuration
+                                    startOffset: backend.audioStart
+                                    windowDuration: backend.hasVideo ? backend.effectiveDuration : 0
+                                    playheadSeconds: audioPreview.playbackState === MediaPlayer.PlayingState
+                                        ? (audioPreview.position / 1000.0) : -1
+                                    interactive: !backend.exporting
+                                    accentColor: theme.accent
+                                    onScrubTo: function(sec) { backend.audioStart = sec }
                                 }
 
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 8
+                                    spacing: 6
 
                                     TextField {
                                         id: startInput
-                                        Layout.preferredWidth: 86
+                                        Layout.preferredWidth: 78
+                                        implicitHeight: 40
+                                        topPadding: 6
+                                        bottomPadding: 6
                                         placeholderText: qsTr("Start")
                                         text: backend.formatTime(backend.audioStart)
                                         enabled: !backend.exporting
@@ -567,8 +1068,9 @@ ApplicationWindow {
                                     Button {
                                         text: "-1s"
                                         flat: true
-                                        leftPadding: 10
-                                        rightPadding: 10
+                                        implicitHeight: 34
+                                        leftPadding: 8
+                                        rightPadding: 8
                                         enabled: !backend.exporting && backend.audioStart > 0
                                         onClicked: backend.nudgeAudioStart(-1)
                                     }
@@ -576,8 +1078,9 @@ ApplicationWindow {
                                     Button {
                                         text: "+1s"
                                         flat: true
-                                        leftPadding: 10
-                                        rightPadding: 10
+                                        implicitHeight: 34
+                                        leftPadding: 8
+                                        rightPadding: 8
                                         enabled: !backend.exporting
                                         onClicked: backend.nudgeAudioStart(1)
                                     }
@@ -587,28 +1090,192 @@ ApplicationWindow {
                                     Button {
                                         text: win.previewPlaying ? qsTr("Stop") : qsTr("Preview")
                                         flat: true
+                                        implicitHeight: 34
                                         enabled: !backend.exporting
                                         onClicked: win.togglePreview()
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: qsTr("Synced video & audio preview (P)")
                                     }
                                 }
                             }
 
-                            Item { Layout.fillHeight: true }
-
-                            RowLayout {
+                            // Audio Mix, Fade, Loudness & AI Vocal Isolation panel
+                            Rectangle {
                                 Layout.fillWidth: true
-                                CheckBox {
-                                    text: qsTr("Fade out audio at end")
-                                    checked: backend.fadeOut
-                                    enabled: !backend.exporting
-                                    onToggled: backend.fadeOut = checked
-                                }
-                                Item { Layout.fillWidth: true }
-                                Button {
-                                    text: qsTr("Change")
-                                    flat: true
-                                    enabled: !backend.exporting
-                                    onClicked: backend.pickAudio()
+                                Layout.fillHeight: true
+                                Layout.minimumHeight: mixCol.implicitHeight + 20
+                                radius: Math.min(6, theme.radius)
+                                color: "#111116"
+                                border.color: "#25252f"
+                                border.width: 1
+
+                                ColumnLayout {
+                                    id: mixCol
+                                    anchors.fill: parent
+                                    anchors.margins: 10
+                                    spacing: 6
+
+                                    // Original video audio level
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Label {
+                                            Layout.preferredWidth: 74
+                                            text: qsTr("Original")
+                                            font.pixelSize: 12
+                                            color: (backend.hasVideo && !backend.videoHasAudio) ? "#5e5e6a" : "#b4b4be"
+                                        }
+
+                                        Slider {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 28
+                                            from: 0.0
+                                            to: 1.0
+                                            value: backend.originalVolume
+                                            enabled: !backend.exporting && (!backend.hasVideo || backend.videoHasAudio)
+                                            onMoved: backend.originalVolume = value
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 46
+                                            horizontalAlignment: Text.AlignRight
+                                            text: {
+                                                var _ = translator.language
+                                                return backend.originalVolume <= 0.001
+                                                    ? qsTr("Muted")
+                                                    : qsTr("%1%").arg(Math.round(backend.originalVolume * 100))
+                                            }
+                                            font.pixelSize: 11
+                                            font.family: "monospace"
+                                            color: backend.originalVolume > 0.001 ? theme.accent : "#7a7a86"
+                                        }
+                                    }
+
+                                    // New audio level (0–150%)
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Label {
+                                            Layout.preferredWidth: 74
+                                            text: qsTr("New audio")
+                                            font.pixelSize: 12
+                                            color: "#b4b4be"
+                                        }
+
+                                        Slider {
+                                            Layout.fillWidth: true
+                                            implicitHeight: 28
+                                            from: 0.0
+                                            to: 1.5
+                                            value: backend.newAudioVolume
+                                            enabled: !backend.exporting
+                                            onMoved: backend.newAudioVolume = value
+                                        }
+
+                                        Label {
+                                            Layout.preferredWidth: 46
+                                            horizontalAlignment: Text.AlignRight
+                                            text: {
+                                                var _ = translator.language
+                                                return qsTr("%1%").arg(Math.round(backend.newAudioVolume * 100))
+                                            }
+                                            font.pixelSize: 11
+                                            font.family: "monospace"
+                                            color: "#d4d4dc"
+                                        }
+                                    }
+
+                                    // Fade in, Fade out, Normalize toggles
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        CheckBox {
+                                            text: qsTr("Fade in")
+                                            checked: backend.fadeIn
+                                            enabled: !backend.exporting
+                                            implicitHeight: 30
+                                            font.pixelSize: 12
+                                            onToggled: backend.fadeIn = checked
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Fade out")
+                                            checked: backend.fadeOut
+                                            enabled: !backend.exporting
+                                            implicitHeight: 30
+                                            font.pixelSize: 12
+                                            onToggled: backend.fadeOut = checked
+                                        }
+
+                                        CheckBox {
+                                            text: qsTr("Normalize (-14 LUFS)")
+                                            checked: backend.normalizeLoudness
+                                            enabled: !backend.exporting
+                                            implicitHeight: 30
+                                            font.pixelSize: 12
+                                            onToggled: backend.normalizeLoudness = checked
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 1
+                                        color: "#22222c"
+                                    }
+
+                                    // AI Music Removal (Keep Speech)
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            CheckBox {
+                                                text: qsTr("Keep speech (AI remove music)")
+                                                checked: backend.isolateVocals
+                                                enabled: !backend.exporting && backend.vocalSeparatorAvailable && (!backend.hasVideo || backend.videoHasAudio)
+                                                implicitHeight: 30
+                                                font.pixelSize: 12
+                                                onToggled: backend.isolateVocals = checked
+                                            }
+
+                                            Item { Layout.fillWidth: true }
+
+                                            Rectangle {
+                                                visible: backend.vocalSeparatorAvailable
+                                                radius: Math.min(4, theme.radius)
+                                                color: "#1b2820"
+                                                implicitWidth: sepToolLbl.implicitWidth + 10
+                                                implicitHeight: 20
+                                                Label {
+                                                    id: sepToolLbl
+                                                    anchors.centerIn: parent
+                                                    text: backend.vocalSeparatorTool
+                                                    font.pixelSize: 10
+                                                    font.family: "monospace"
+                                                    color: "#86efac"
+                                                }
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            Layout.leftMargin: 32
+                                            visible: !backend.vocalSeparatorAvailable
+                                            text: qsTr("Not installed — run: uv tool install demucs")
+                                            font.pixelSize: 11
+                                            font.family: "monospace"
+                                            color: "#8f8f9c"
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    Item { Layout.fillHeight: true }
                                 }
                             }
                         }
@@ -619,7 +1286,7 @@ ApplicationWindow {
             // Bottom status + export bar
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: 62
+                implicitHeight: 58
                 radius: theme.radius
                 color: "#151519"
                 border.color: backend.errorText !== "" ? "#7f2d36" : "#27272f"
@@ -628,8 +1295,15 @@ ApplicationWindow {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 16
-                    anchors.rightMargin: 16
-                    spacing: 12
+                    anchors.rightMargin: 14
+                    spacing: 10
+
+                    BusyIndicator {
+                        visible: backend.exporting
+                        running: backend.exporting
+                        implicitWidth: 22
+                        implicitHeight: 22
+                    }
 
                     Label {
                         Layout.fillWidth: true
@@ -639,6 +1313,7 @@ ApplicationWindow {
                              : backend.outputPath !== "" ? "#86efac"
                              : "#9a9aa6"
                         text: {
+                            var _ = translator.language
                             if (backend.errorText !== "") return backend.errorText
                             if (backend.statusText !== "") return backend.statusText
                             if (backend.canExport)
@@ -670,11 +1345,13 @@ ApplicationWindow {
 
                     Button {
                         id: exportBtn
-                        text: backend.exporting ? qsTr("Swapping…") : qsTr("Swap Audio")
+                        text: backend.exporting
+                            ? qsTr("Working…")
+                            : (backend.losslessVideo ? qsTr("Swap Audio") : qsTr("Render Video"))
                         enabled: backend.canExport
-                        leftPadding: 20
-                        rightPadding: 20
-                        implicitHeight: 38
+                        leftPadding: 18
+                        rightPadding: 18
+                        implicitHeight: 36
                         onClicked: backend.exportDefault()
                         contentItem: Label {
                             text: exportBtn.text
@@ -696,11 +1373,255 @@ ApplicationWindow {
             }
         }
 
+        // Slide-over Audio Library Drawer (S)
+        LibraryDrawer {
+            drawerOpen: win.libraryOpen
+            onCloseRequested: win.libraryOpen = false
+            onBookmarkCurrentRequested: {
+                win.libraryOpen = false
+                win.openBookmarkDialog()
+            }
+            onLoadBookmarkRequested: function(path, startSeconds) {
+                backend.loadAudioBookmark(path, startSeconds)
+            }
+            onLoadFileRequested: function(path) {
+                backend.setAudioPath(path)
+            }
+        }
+
+        // Paste URL Dialog (U)
+        Rectangle {
+            anchors.fill: parent
+            visible: win.urlDialogOpen
+            color: "#cc09090b"
+            z: 50
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.urlDialogOpen = false
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 48, 480)
+                implicitHeight: urlCol.implicitHeight + 36
+                radius: theme.radius
+                color: "#16161b"
+                border.color: "#2f2f39"
+                border.width: 1
+
+                MouseArea { anchors.fill: parent }
+
+                ColumnLayout {
+                    id: urlCol
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 12
+
+                    Label {
+                        text: qsTr("Download from URL")
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: "#f4f4f6"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            id: targetVidBtn
+                            Layout.fillWidth: true
+                            text: qsTr("Target Video")
+                            onClicked: win.urlDialogTarget = "video"
+                            contentItem: Label {
+                                text: targetVidBtn.text
+                                font.pixelSize: 12
+                                font.weight: win.urlDialogTarget === "video" ? Font.DemiBold : Font.Normal
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: win.urlDialogTarget === "video" ? theme.accentForeground : "#c8c8d2"
+                            }
+                            background: Rectangle {
+                                radius: Math.min(4, theme.radius)
+                                color: win.urlDialogTarget === "video" ? theme.accent : "#202028"
+                                border.color: "#32323e"
+                                border.width: 1
+                            }
+                        }
+
+                        Button {
+                            id: targetAudBtn
+                            Layout.fillWidth: true
+                            text: qsTr("Audio Source")
+                            onClicked: win.urlDialogTarget = "audio"
+                            contentItem: Label {
+                                text: targetAudBtn.text
+                                font.pixelSize: 12
+                                font.weight: win.urlDialogTarget === "audio" ? Font.DemiBold : Font.Normal
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: win.urlDialogTarget === "audio" ? theme.accentForeground : "#c8c8d2"
+                            }
+                            background: Rectangle {
+                                radius: Math.min(4, theme.radius)
+                                color: win.urlDialogTarget === "audio" ? theme.accent : "#202028"
+                                border.color: "#32323e"
+                                border.width: 1
+                            }
+                        }
+                    }
+
+                    TextField {
+                        id: urlInput
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Paste YouTube, Instagram, TikTok, or direct URL")
+                        onAccepted: {
+                            if (text.trim() !== "" && backend.ytDlpAvailable) {
+                                backend.downloadFromUrl(text, win.urlDialogTarget)
+                                win.urlDialogOpen = false
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: !backend.ytDlpAvailable
+                        text: qsTr("yt-dlp is not installed. Install yt-dlp to download URLs.")
+                        font.pixelSize: 12
+                        color: "#ff9aa2"
+                        wrapMode: Text.WordWrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            text: qsTr("Cancel")
+                            flat: true
+                            onClicked: win.urlDialogOpen = false
+                        }
+                        Button {
+                            id: dlConfirmBtn
+                            text: qsTr("Download")
+                            enabled: backend.ytDlpAvailable && urlInput.text.trim() !== ""
+                            onClicked: {
+                                backend.downloadFromUrl(urlInput.text, win.urlDialogTarget)
+                                win.urlDialogOpen = false
+                            }
+                            contentItem: Label {
+                                text: dlConfirmBtn.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: dlConfirmBtn.enabled ? theme.accentForeground : "#6e6e7a"
+                            }
+                            background: Rectangle {
+                                radius: theme.radius
+                                color: dlConfirmBtn.enabled ? theme.accent : "#25252d"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bookmark Current Audio Dialog (B)
+        Rectangle {
+            anchors.fill: parent
+            visible: win.bookmarkDialogOpen
+            color: "#cc09090b"
+            z: 50
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: win.bookmarkDialogOpen = false
+            }
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 48, 420)
+                implicitHeight: bmCol.implicitHeight + 36
+                radius: theme.radius
+                color: "#16161b"
+                border.color: "#2f2f39"
+                border.width: 1
+
+                MouseArea { anchors.fill: parent }
+
+                ColumnLayout {
+                    id: bmCol
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 12
+
+                    Label {
+                        text: qsTr("Bookmark Audio Timestamp")
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        color: "#f4f4f6"
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Saves %1 starting at %2")
+                            .arg(backend.audioName)
+                            .arg(backend.formatTime(backend.audioStart))
+                        font.pixelSize: 12
+                        color: "#9a9aa6"
+                        elide: Text.ElideMiddle
+                    }
+
+                    TextField {
+                        id: bookmarkLabelInput
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Bookmark label")
+                        onAccepted: {
+                            library.addBookmark(text, backend.audioPath, backend.audioStart, backend.audioDuration)
+                            win.bookmarkDialogOpen = false
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            text: qsTr("Cancel")
+                            flat: true
+                            onClicked: win.bookmarkDialogOpen = false
+                        }
+                        Button {
+                            id: saveBmBtn
+                            text: qsTr("Save Bookmark")
+                            onClicked: {
+                                library.addBookmark(bookmarkLabelInput.text, backend.audioPath, backend.audioStart, backend.audioDuration)
+                                win.bookmarkDialogOpen = false
+                            }
+                            contentItem: Label {
+                                text: saveBmBtn.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: theme.accentForeground
+                            }
+                            background: Rectangle {
+                                radius: theme.radius
+                                color: theme.accent
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Keyboard shortcuts help overlay (?)
         Rectangle {
             anchors.fill: parent
             visible: win.helpVisible
             color: "#cc09090b"
+            z: 60
 
             MouseArea {
                 anchors.fill: parent
@@ -709,8 +1630,8 @@ ApplicationWindow {
 
             Rectangle {
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 48, 440)
-                implicitHeight: helpCol.implicitHeight + 36
+                width: Math.min(parent.width - 48, 480)
+                implicitHeight: Math.min(parent.height - 48, helpCol.implicitHeight + 36)
                 radius: theme.radius
                 color: "#16161b"
                 border.color: "#2f2f39"
@@ -722,7 +1643,7 @@ ApplicationWindow {
                     id: helpCol
                     anchors.fill: parent
                     anchors.margins: 20
-                    spacing: 10
+                    spacing: 8
 
                     RowLayout {
                         Layout.fillWidth: true
@@ -745,8 +1666,13 @@ ApplicationWindow {
                             { k: "V", d: qsTr("Choose target video") },
                             { k: "L", d: qsTr("Load latest video from Downloads") },
                             { k: "A", d: qsTr("Choose audio or video source") },
-                            { k: "P", d: qsTr("Preview audio from start offset") },
+                            { k: "U", d: qsTr("Download video or audio from URL") },
+                            { k: "P", d: qsTr("Play / stop synced video & audio preview") },
                             { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
+                            { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
+                            { k: "Ctrl+Z", d: qsTr("Undo mask (Ctrl+Shift+Z: redo)") },
+                            { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
+                            { k: "S", d: qsTr("Toggle saved audio library drawer") },
                             { k: "Space", d: qsTr("Swap audio and save beside video") },
                             { k: "Ctrl+S", d: qsTr("Save output to custom location") },
                             { k: "O", d: qsTr("Open exported video") },
@@ -759,7 +1685,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 text: modelData.d
-                                font.pixelSize: 13
+                                font.pixelSize: 12
                                 color: "#c9c9d1"
                             }
                             Rectangle {
@@ -767,13 +1693,13 @@ ApplicationWindow {
                                 color: "#23232b"
                                 border.color: "#32323e"
                                 border.width: 1
-                                implicitWidth: keyLbl.implicitWidth + 14
-                                implicitHeight: 24
+                                implicitWidth: keyLbl.implicitWidth + 12
+                                implicitHeight: 22
                                 Label {
                                     id: keyLbl
                                     anchors.centerIn: parent
                                     text: modelData.k
-                                    font.pixelSize: 12
+                                    font.pixelSize: 11
                                     font.family: "monospace"
                                     color: theme.accent
                                 }
@@ -783,5 +1709,24 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    function parseSimpleTime(str, fallback) {
+        var s = str.trim()
+        if (s === "") return fallback
+        var parts = s.split(":")
+        if (parts.length === 1) {
+            var v = Number(parts[0])
+            return isNaN(v) ? fallback : Math.max(0, v)
+        }
+        if (parts.length === 2) {
+            var m = Number(parts[0]), sec = Number(parts[1])
+            return (isNaN(m) || isNaN(sec)) ? fallback : Math.max(0, m * 60 + sec)
+        }
+        if (parts.length === 3) {
+            var h = Number(parts[0]), m3 = Number(parts[1]), s3 = Number(parts[2])
+            return (isNaN(h) || isNaN(m3) || isNaN(s3)) ? fallback : Math.max(0, h * 3600 + m3 * 60 + s3)
+        }
+        return fallback
     }
 }
