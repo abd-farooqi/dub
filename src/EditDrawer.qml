@@ -143,6 +143,196 @@ Item {
                     width: scrollArea.width - 10
                     spacing: 12
 
+                    // 0. 1-CLICK EDIT RECIPES (BUILT-IN & CUSTOM PRESETS)
+                    Rectangle {
+                        id: recipesCard
+                        property bool savingNew: false
+                        Layout.fillWidth: true
+                        implicitHeight: recipesCol.implicitHeight + 22
+                        radius: theme.radius
+                        color: "#101014"
+                        border.color: "#25252e"
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: recipesCol
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Label {
+                                    text: qsTr("EDIT RECIPES")
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 0.8
+                                    color: "#8e8e98"
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                PillButton {
+                                    text: recipesCard.savingNew ? qsTr("Cancel") : qsTr("+ Save Recipe")
+                                    active: recipesCard.savingNew
+                                    enabled: !backend.exporting
+                                    onClicked: {
+                                        recipesCard.savingNew = !recipesCard.savingNew
+                                        if (recipesCard.savingNew) {
+                                            recipeNameInput.text = ""
+                                            recipeNameInput.forceActiveFocus()
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline save recipe bar
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: recipesCard.savingNew
+                                spacing: 6
+
+                                TextField {
+                                    id: recipeNameInput
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Recipe name…")
+                                    enabled: !backend.exporting
+                                    Material.roundedScale: theme.radius
+                                    onAccepted: {
+                                        if (text.trim() !== "") {
+                                            recipes.saveFromBackend(text, backend)
+                                            recipesCard.savingNew = false
+                                        }
+                                    }
+                                }
+
+                                PillButton {
+                                    text: qsTr("Save")
+                                    active: true
+                                    enabled: !backend.exporting && recipeNameInput.text.trim() !== ""
+                                    onClicked: {
+                                        recipes.saveFromBackend(recipeNameInput.text, backend)
+                                        recipesCard.savingNew = false
+                                    }
+                                }
+                            }
+
+                            // 1-click recipe cards
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+
+                                Repeater {
+                                    model: {
+                                        var _ = translator.language
+                                        return recipes.recipes
+                                    }
+                                    delegate: Rectangle {
+                                        id: recipeRow
+                                        Layout.fillWidth: true
+                                        implicitHeight: recipeRowLayout.implicitHeight + 12
+                                        radius: Math.min(4, theme.radius)
+                                        color: recipeClickArea.containsMouse ? "#20202a" : "#17171e"
+                                        border.color: recipeClickArea.containsMouse ? theme.accent : "#292934"
+                                        border.width: 1
+
+                                        MouseArea {
+                                            id: recipeClickArea
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            enabled: !backend.exporting
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: recipes.applyToBackend(modelData.id, backend)
+                                        }
+
+                                        RowLayout {
+                                            id: recipeRowLayout
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 6
+                                            anchors.topMargin: 6
+                                            anchors.bottomMargin: 6
+                                            spacing: 6
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+
+                                                    Label {
+                                                        text: modelData.name
+                                                        font.pixelSize: 12
+                                                        font.weight: Font.Medium
+                                                        color: "#f4f4f6"
+                                                        elide: Text.ElideRight
+                                                        Layout.maximumWidth: 220
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: modelData.builtIn
+                                                        radius: Math.min(3, theme.radius)
+                                                        color: "#1e222e"
+                                                        implicitWidth: builtInLbl.implicitWidth + 8
+                                                        implicitHeight: 16
+                                                        Label {
+                                                            id: builtInLbl
+                                                            anchors.centerIn: parent
+                                                            text: qsTr("Built-in")
+                                                            font.pixelSize: 9
+                                                            color: "#93c5fd"
+                                                        }
+                                                    }
+
+                                                    Item { Layout.fillWidth: true }
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.summary
+                                                    font.pixelSize: 10
+                                                    color: "#8e8e98"
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            Button {
+                                                id: delRecipeBtn
+                                                visible: !modelData.builtIn
+                                                flat: true
+                                                implicitWidth: 26
+                                                implicitHeight: 26
+                                                leftPadding: 0
+                                                rightPadding: 0
+                                                topPadding: 0
+                                                bottomPadding: 0
+                                                enabled: !backend.exporting
+                                                onClicked: recipes.deleteRecipe(modelData.id)
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Delete recipe")
+                                                contentItem: Label {
+                                                    text: "×"
+                                                    font.pixelSize: 15
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    color: delRecipeBtn.hovered ? "#ff9aa2" : "#9a9aa6"
+                                                }
+                                                background: Rectangle {
+                                                    radius: Math.min(4, theme.radius)
+                                                    color: delRecipeBtn.hovered ? "#2b1c20" : "transparent"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. SPEED & SMOOTH SLOW MOTION + SPEED RAMP
                     Rectangle {
                         Layout.fillWidth: true

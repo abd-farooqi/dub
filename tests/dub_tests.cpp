@@ -9,6 +9,7 @@
 #include "backend.h"
 #include "filepicker.h"
 #include "library.h"
+#include "recipes.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -604,6 +605,309 @@ private slots:
         QVERIFY(prC.ok && prC.hasVideo && prC.hasAudio);
         QVERIFY2(prC.duration >= 1.7 && prC.duration <= 2.4,
                  qPrintable(QString("Expected ~2.0s reverse+stab, got %1").arg(prC.duration)));
+    }
+
+    void canExportTransitionsAndDefaultOutputPath() {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QCOMPARE(Backend::defaultOutputPath("/tmp/demo.mp4", true), QString("/tmp/demo_dubbed.mp4"));
+        QCOMPARE(Backend::defaultOutputPath("/tmp/demo.mp4", false), QString("/tmp/demo_edited.mp4"));
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("clip.mp4");
+        const QString aud = dir.filePath("song.m4a");
+        QProcess p1;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=1.5",
+                          "-f", "lavfi", "-i", "sine=frequency=330:duration=1.5",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+
+        QProcess p2;
+        p2.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=550:duration=2",
+                          "-c:a", "aac", aud});
+        QVERIFY(p2.waitForFinished(15000) && p2.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(!backend.canExport());
+
+        // Video loaded with no edits and no replacement audio -> cannot export yet.
+        QVERIFY(backend.setVideoPath(vid));
+        QVERIFY(!backend.canExport());
+        QCOMPARE(backend.defaultOutputName(), QString("clip_edited.mp4"));
+
+        // Applying a lightweight edit enables video-only export immediately.
+        backend.setColorPreset("moody");
+        QVERIFY(backend.hasActiveVideoEdits());
+        QVERIFY(backend.canExport());
+        QCOMPARE(backend.defaultOutputName(), QString("clip_edited.mp4"));
+
+        // Resetting edits disables video-only export again.
+        backend.resetVideoEdits();
+        QVERIFY(!backend.hasActiveVideoEdits());
+        QVERIFY(!backend.canExport());
+
+        // Adding a replacement audio enables lossless swap export with _dubbed.mp4 name.
+        QVERIFY(backend.setAudioPath(aud));
+        QVERIFY(backend.losslessVideo());
+        QVERIFY(backend.canExport());
+        QCOMPARE(backend.defaultOutputName(), QString("clip_dubbed.mp4"));
+    }
+
+    void videoOnlyFfmpegArgsWithAndWithoutAudio() {
+        // 1. Video-only with original audio + speed + reverse + fades + loudnorm + color
+        ExportOptions opts;
+        opts.videoPath = "/tmp/clip.mp4";
+        opts.audioPath.clear();
+        opts.tempOutputPath = "/tmp/.edited.mp4";
+        opts.videoDuration = 8.0;
+        opts.videoTrimStart = 1.0;
+        opts.videoTrimEnd = 6.0;
+        opts.videoHasAudio = true;
+        opts.playbackSpeed = 0.5;
+        opts.playbackMode = "reverse";
+        opts.colorPreset = "warm";
+        opts.fadeIn = true;
+        opts.fadeOut = true;
+        opts.normalizeLoudness = true;
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        QVERIFY(!args.contains("-stream_loop"));
+        QCOMPARE(args.count("-i"), 1);
+        QVERIFY(args.contains("-c:a"));
+        QVERIFY(args.contains("aac"));
+        const int afIdx = args.indexOf("-af");
+        QVERIFY(afIdx >= 0 && afIdx + 1 < args.size());
+        const QString af = args.at(afIdx + 1);
+        QVERIFY(af.contains("atempo=0.5000"));
+        QVERIFY(af.contains("areverse"));
+        QVERIFY(af.contains("afade=t=in:"));
+        QVERIFY(af.contains("afade=t=out:"));
+        QVERIFY(af.contains("loudnorm=I=-14:TP=-1.5:LRA=11"));
+        QVERIFY(args.contains("libx264"));
+
+        // 2. Silent video-only (no audio stream)
+        ExportOptions silent;
+        silent.videoPath = "/tmp/silent.mp4";
+        silent.tempOutputPath = "/tmp/.silent_out.mp4";
+        silent.videoDuration = 5.0;
+        silent.videoHasAudio = false;
+        silent.flipHorizontal = true;
+        const QStringList silentArgs = Backend::buildFfmpegArgs(silent);
+        QVERIFY(!silentArgs.contains("-stream_loop"));
+        QCOMPARE(silentArgs.count("-i"), 1);
+        QVERIFY(silentArgs.contains("-an"));
+        QVERIFY(!silentArgs.contains("-c:a"));
+        QVERIFY(!silentArgs.contains("-shortest"));
+        QVERIFY(silentArgs.contains("-vf"));
+
+        // 3. Lossless video-only copy preserved when no video edits are set
+        ExportOptions lossless;
+        lossless.videoPath = "/tmp/raw.mp4";
+        lossless.tempOutputPath = "/tmp/.copy.mp4";
+        lossless.videoDuration = 5.0;
+        lossless.videoHasAudio = true;
+        const QStringList copyArgs = Backend::buildFfmpegArgs(lossless);
+        QVERIFY(copyArgs.contains("-c:v"));
+        QVERIFY(copyArgs.contains("copy"));
+    }
+
+    void endToEndVideoOnlyExport() {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString vidWithAudio = dir.filePath("talk.mp4");
+        const QString vidSilent = dir.filePath("silent.mp4");
+
+        QProcess p1;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=2",
+                          "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vidWithAudio});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+
+        QProcess p2;
+        p2.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=1.5",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", vidSilent});
+        QVERIFY(p2.waitForFinished(15000) && p2.exitCode() == 0);
+
+        // Video-only with audio: 0.5x + 9:16 crop + Moody + fade out + text overlay
+        Backend b1(nullptr, dir.path());
+        QVERIFY(b1.setVideoPath(vidWithAudio));
+        b1.setPlaybackSpeed(0.5);
+        b1.setAspectRatio("9:16");
+        b1.setColorPreset("moody");
+        b1.setFadeOut(true);
+        b1.setOverlayText("Quick Edit");
+        QVERIFY(b1.canExport());
+
+        QString err;
+        const QString outAudio = dir.filePath("talk_edited.mp4");
+        QVERIFY2(b1.exportToSync(outAudio, &err), qPrintable(err));
+        const MediaProbe pr1 = Backend::probeFile(ffprobe, outAudio);
+        QVERIFY(pr1.ok && pr1.hasVideo && pr1.hasAudio);
+        QVERIFY(pr1.height > pr1.width);
+        QVERIFY2(pr1.duration >= 3.5 && pr1.duration <= 4.5,
+                 qPrintable(QString("Expected ~4.0s video-only slow-mo, got %1").arg(pr1.duration)));
+
+        // Silent video-only: flip + vignette
+        Backend b2(nullptr, dir.path());
+        QVERIFY(b2.setVideoPath(vidSilent));
+        QVERIFY(!b2.videoHasAudio());
+        b2.setFlipHorizontal(true);
+        b2.setVignette(true);
+        QVERIFY(b2.canExport());
+
+        const QString outSilent = dir.filePath("silent_edited.mp4");
+        QVERIFY2(b2.exportToSync(outSilent, &err), qPrintable(err));
+        const MediaProbe pr2 = Backend::probeFile(ffprobe, outSilent);
+        QVERIFY(pr2.ok && pr2.hasVideo && !pr2.hasAudio);
+    }
+
+    void editRecipesPersistenceStartersApplyAndDelete() {
+        QTemporaryDir dir;
+        const QString jsonPath = dir.filePath("recipes.json");
+
+        {
+            EditRecipes recipes(jsonPath);
+            // 3 built-in starter recipes present by default
+            QCOMPARE(recipes.recipes().size(), 3);
+            QCOMPARE(recipes.userRecipeCount(), 0);
+            QVERIFY(recipes.recipes().at(0).toMap().value("builtIn").toBool());
+            // Built-in recipes are read-only and cannot be deleted
+            QVERIFY(!recipes.deleteRecipe("builtin-clean-reel"));
+
+            // Apply built-in Moody Slow-Mo starter recipe to Backend
+            Backend backend;
+            QVERIFY(recipes.applyToBackend("builtin-moody-slowmo", &backend));
+            QCOMPARE(backend.playbackSpeed(), 0.5);
+            QCOMPARE(backend.smoothSlowMo(), QString("blend"));
+            QCOMPARE(backend.colorPreset(), QString("moody"));
+            QVERIFY(backend.vignette());
+            QVERIFY(backend.videoFadeIn());
+            QVERIFY(backend.videoFadeOut());
+            QVERIFY(backend.fadeIn());
+            QVERIFY(backend.fadeOut());
+
+            // Configure custom recipe and persist atomically
+            backend.setPlaybackSpeed(1.25);
+            backend.setSmoothSlowMo("off");
+            backend.setAspectRatio("4:5");
+            backend.setReframeMode("blur");
+            backend.setReframeOffset(0.35);
+            backend.setFlipHorizontal(true);
+            backend.setRotateDegrees(90);
+            backend.setColorPreset("warm");
+            backend.setVignette(false);
+            backend.setEnhanceVideo(true);
+            backend.setNormalizeLoudness(true);
+            backend.setFreezeStartSec(0.5);
+            backend.setFreezeEndSec(1.0);
+
+            const QString savedId = recipes.saveFromBackend("Warm Portrait", &backend);
+            QVERIFY(!savedId.isEmpty());
+            QCOMPARE(recipes.userRecipeCount(), 1);
+            QCOMPARE(recipes.recipes().size(), 4);
+            QVERIFY(QFileInfo::exists(jsonPath));
+        }
+
+        // Reload from disk and verify custom recipe persisted and applies cleanly
+        EditRecipes reloaded(jsonPath);
+        QCOMPARE(reloaded.userRecipeCount(), 1);
+        QCOMPARE(reloaded.recipes().size(), 4);
+
+        QString customId;
+        for (const QVariant &v : reloaded.recipes()) {
+            const QVariantMap m = v.toMap();
+            if (!m.value("builtIn").toBool()) {
+                QCOMPARE(m.value("name").toString(), QString("Warm Portrait"));
+                customId = m.value("id").toString();
+            }
+        }
+        QVERIFY(!customId.isEmpty());
+
+        Backend fresh;
+        QVERIFY(reloaded.applyToBackend(customId, &fresh));
+        QCOMPARE(fresh.playbackSpeed(), 1.25);
+        QCOMPARE(fresh.aspectRatio(), QString("4:5"));
+        QCOMPARE(fresh.reframeMode(), QString("blur"));
+        QVERIFY(std::abs(fresh.reframeOffset() - 0.35) < 0.01);
+        QVERIFY(fresh.flipHorizontal());
+        QCOMPARE(fresh.rotateDegrees(), 90);
+        QCOMPARE(fresh.colorPreset(), QString("warm"));
+        QVERIFY(!fresh.vignette());
+        QVERIFY(fresh.enhanceVideo());
+        QVERIFY(fresh.normalizeLoudness());
+        QCOMPARE(fresh.freezeStartSec(), 0.5);
+        QCOMPARE(fresh.freezeEndSec(), 1.0);
+
+        QVERIFY(reloaded.deleteRecipe(customId));
+        QCOMPARE(reloaded.userRecipeCount(), 0);
+        QCOMPARE(reloaded.recipes().size(), 3);
+    }
+
+    void previewCacheRenderAndInvalidation() {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        ExportOptions opts;
+        opts.videoPath = "/tmp/v.mp4";
+        opts.audioPath = "/tmp/should_be_ignored.mp3";
+        opts.tempOutputPath = "/tmp/preview_1.mp4";
+        opts.videoWidth = 1920;
+        opts.videoHeight = 1080;
+        opts.videoDuration = 3.0;
+        opts.videoHasAudio = true;
+        opts.colorPreset = "moody";
+        const QStringList pArgs = Backend::buildPreviewRenderArgs(opts);
+        QVERIFY(pArgs.contains("ultrafast"));
+        QVERIFY(pArgs.contains("24"));
+        QVERIFY(!pArgs.contains("/tmp/should_be_ignored.mp3"));
+        QVERIFY(pArgs.join(' ').contains("min(1280,iw)"));
+
+        QTemporaryDir dir;
+        const QString vid = dir.filePath("heavy.mp4");
+        QProcess p1;
+        p1.start(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:d=1.5",
+                          "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+                          "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vid});
+        QVERIFY(p1.waitForFinished(15000) && p1.exitCode() == 0);
+
+        Backend backend(nullptr, dir.path());
+        QVERIFY(backend.setVideoPath(vid));
+        QVERIFY(!backend.hasHeavyEffects());
+
+        // Lightweight edits do not trigger heavy-effect flag
+        backend.setColorPreset("moody");
+        backend.setFlipHorizontal(true);
+        QVERIFY(!backend.hasHeavyEffects());
+
+        // Adding a delogo mask marks heavy effects active
+        backend.addMask(20, 20, 100, 40);
+        QVERIFY(backend.hasHeavyEffects());
+        QVERIFY(!backend.previewCacheReady());
+
+        // Render fast 720p preview asynchronously
+        backend.renderPreview();
+        QVERIFY(backend.renderingPreview());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.previewCacheReady(), 15000);
+        QVERIFY(!backend.renderingPreview());
+        const QString cachedFile = backend.previewCacheUrl().toLocalFile();
+        QVERIFY(QFileInfo::exists(cachedFile));
+        const MediaProbe pr = Backend::probeFile(ffprobe, cachedFile);
+        QVERIFY(pr.ok && pr.hasVideo && pr.height <= 720);
+
+        // Changing any edit immediately auto-invalidates and deletes the cached preview
+        backend.setColorPreset("warm");
+        QVERIFY(!backend.previewCacheReady());
+        QVERIFY(backend.previewCacheUrl().isEmpty());
+        QVERIFY(!QFileInfo::exists(cachedFile));
     }
 
     void latestVideoFindsNewestInDirectory() {

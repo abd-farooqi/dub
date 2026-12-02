@@ -1,12 +1,16 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Effects
 import QtMultimedia
 
 Rectangle {
     id: root
 
     property url thumbUrl
+    property url previewThumbUrl
+    property bool previewCacheReady: false
+    property bool compareOriginal: false
     property int videoWidth: 0
     property int videoHeight: 0
     property var masks: []
@@ -15,6 +19,10 @@ Rectangle {
     property bool playing: false
     property bool hasVideoFrame: false
     property real currentSeconds: 0
+    property real trimStart: 0
+    property real trimEnd: 0
+    property real playbackSpeed: 1.0
+    property real effectiveDuration: 0
     property bool interactive: true
     property color accentColor: "#FFD60A"
 
@@ -24,6 +32,10 @@ Rectangle {
     property string aspectRatio: "original"
     property string reframeMode: "crop"
     property real reframeOffset: 0.0
+    property string colorPreset: "none"
+    property bool vignette: false
+    property bool videoFadeIn: false
+    property bool videoFadeOut: false
     property string overlayText: ""
     property string overlayPosition: "bottom"
 
@@ -33,6 +45,12 @@ Rectangle {
     signal maskCreated(int x, int y, int w, int h)
     signal maskSelected(string maskId)
     signal maskRemoveRequested(string maskId)
+    signal reframeOffsetDragged(real offset)
+
+    readonly property bool showingRenderedPreview: root.previewCacheReady && !root.compareOriginal && !root.maskMode
+    readonly property bool liveEditsActive: !root.maskMode && !root.compareOriginal && !root.showingRenderedPreview
+    readonly property bool hasColorEffect: root.colorPreset !== "none" && root.colorPreset !== ""
+    readonly property bool canDragReframe: root.liveEditsActive && root.aspectRatio !== "original" && root.reframeMode === "crop"
 
     radius: Math.min(6, theme.radius)
     color: "#0b0b0d"
@@ -45,33 +63,6 @@ Rectangle {
         return r === 90 || r === 270
     }
 
-    // Computes fitted stage dimensions (pre-transform) and visual bounding box (post-rotation)
-    // inside contentArea so masks and aspect guides align accurately.
-    function stageMetrics() {
-        var cw = Math.max(1, contentArea.width)
-        var ch = Math.max(1, contentArea.height)
-        var vw = root.videoWidth > 0 ? root.videoWidth : cw
-        var vh = root.videoHeight > 0 ? root.videoHeight : ch
-        var effW = isQuarterTurn() ? vh : vw
-        var effH = isQuarterTurn() ? vw : vh
-        var scale = Math.min(cw / effW, ch / effH)
-        var stageW = vw * scale
-        var stageH = vh * scale
-        var dispW = effW * scale
-        var dispH = effH * scale
-        return {
-            stageX: (cw - stageW) * 0.5,
-            stageY: (ch - stageH) * 0.5,
-            stageW: stageW,
-            stageH: stageH,
-            dispX: (cw - dispW) * 0.5,
-            dispY: (ch - dispH) * 0.5,
-            dispW: dispW,
-            dispH: dispH,
-            scale: scale
-        }
-    }
-
     function targetAspectValue() {
         if (root.aspectRatio === "9:16") return 9.0 / 16.0
         if (root.aspectRatio === "4:5") return 4.0 / 5.0
@@ -80,61 +71,129 @@ Rectangle {
         return 0.0
     }
 
-    function aspectGuideRect() {
-        var targetAR = targetAspectValue()
-        var m = stageMetrics()
-        if (targetAR <= 0 || m.dispW <= 2 || m.dispH <= 2)
-            return { visible: false, x: 0, y: 0, w: 0, h: 0, dispX: m.dispX, dispY: m.dispY, dispW: m.dispW, dispH: m.dispH }
-
-        if (root.reframeMode === "blur") {
-            // Show target container proportion centered inside contentArea
-            var cw = Math.max(1, contentArea.width)
-            var ch = Math.max(1, contentArea.height)
-            var bw, bh
-            if (cw / ch > targetAR) {
-                bh = ch - 8
-                bw = bh * targetAR
-            } else {
-                bw = cw - 8
-                bh = bw / targetAR
-            }
-            return {
-                visible: true,
-                x: (cw - bw) * 0.5,
-                y: (ch - bh) * 0.5,
-                w: bw,
-                h: bh,
-                dispX: m.dispX,
-                dispY: m.dispY,
-                dispW: m.dispW,
-                dispH: m.dispH
-            }
-        }
-
-        // Crop & Fill guide inside the displayed video rectangle shifted by reframeOffset
-        var srcAR = m.dispW / m.dispH
-        var gw = m.dispW
-        var gh = m.dispH
-        var gx = m.dispX
-        var gy = m.dispY
-        var off = Math.max(-1.0, Math.min(1.0, root.reframeOffset))
-        if (srcAR > targetAR) {
-            gw = m.dispH * targetAR
-            gx = m.dispX + (m.dispW - gw) * (off + 1.0) * 0.5
-        } else {
-            gh = m.dispW / targetAR
-            gy = m.dispY + (m.dispH - gh) * (off + 1.0) * 0.5
-        }
+    // Raw uncropped, unrotated stage metrics inside contentArea (for 1:1 mask drawing & original compare).
+    function rawMetrics() {
+        var cw = Math.max(1, contentArea.width)
+        var ch = Math.max(1, contentArea.height)
+        var vw = root.videoWidth > 0 ? root.videoWidth : cw
+        var vh = root.videoHeight > 0 ? root.videoHeight : ch
+        var scale = Math.min(cw / vw, ch / vh)
+        var stageW = vw * scale
+        var stageH = vh * scale
         return {
-            visible: true,
-            x: gx,
-            y: gy,
-            w: gw,
-            h: gh,
-            dispX: m.dispX,
-            dispY: m.dispY,
-            dispW: m.dispW,
-            dispH: m.dispH
+            x: (cw - stageW) * 0.5,
+            y: (ch - stageH) * 0.5,
+            w: stageW,
+            h: stageH,
+            scale: scale
+        }
+    }
+
+    // Live edited viewport metrics (after flip/rotate and aspect ratio reframe).
+    function viewportMetrics() {
+        var cw = Math.max(1, contentArea.width)
+        var ch = Math.max(1, contentArea.height)
+        var vw = root.videoWidth > 0 ? root.videoWidth : cw
+        var vh = root.videoHeight > 0 ? root.videoHeight : ch
+        var qt = isQuarterTurn()
+        var effW = qt ? vh : vw
+        var effH = qt ? vw : vh
+        var srcAR = effW / Math.max(1, effH)
+        var targetAR = targetAspectValue()
+        var vpAR = targetAR > 0 ? targetAR : srcAR
+
+        var vpW, vpH
+        if (cw / ch > vpAR) {
+            vpH = ch
+            vpW = vpH * vpAR
+        } else {
+            vpW = cw
+            vpH = vpW / vpAR
+        }
+
+        // Cover scale for Crop & Fill mode and Blur Background layer
+        var coverScale = Math.max(vpW / effW, vpH / effH)
+        var coverW = effW * coverScale
+        var coverH = effH * coverScale
+        var off = Math.max(-1.0, Math.min(1.0, root.reframeOffset))
+        var coverX = -(coverW - vpW) * (off + 1.0) * 0.5
+        var coverY = -(coverH - vpH) * (off + 1.0) * 0.5
+
+        // Contain scale for Blur Background crisp foreground
+        var containScale = Math.min(vpW / effW, vpH / effH)
+        var containW = effW * containScale
+        var containH = effH * containScale
+
+        var isBlur = root.aspectRatio !== "original" && root.reframeMode === "blur"
+        var fgW = isBlur ? containW : coverW
+        var fgH = isBlur ? containH : coverH
+
+        return {
+            x: (cw - vpW) * 0.5,
+            y: (ch - vpH) * 0.5,
+            w: vpW,
+            h: vpH,
+            effW: effW,
+            effH: effH,
+            coverW: coverW,
+            coverH: coverH,
+            coverX: coverX,
+            coverY: coverY,
+            overflowX: Math.max(0, coverW - vpW),
+            overflowY: Math.max(0, coverH - vpH),
+            fgW: fgW,
+            fgH: fgH,
+            fgX: isBlur ? (vpW - fgW) * 0.5 : coverX,
+            fgY: isBlur ? (vpH - fgH) * 0.5 : coverY,
+            fgInnerW: qt ? fgH : fgW,
+            fgInnerH: qt ? fgW : fgH,
+            bgInnerW: qt ? coverH : coverW,
+            bgInnerH: qt ? coverW : coverH
+        }
+    }
+
+    // Live opacity for Video Fade In / Fade Out during playback.
+    readonly property real liveFadeOpacity: {
+        if (!root.liveEditsActive || !root.playing)
+            return 1.0
+        if (!root.videoFadeIn && !root.videoFadeOut)
+            return 1.0
+        var clipStart = Math.max(0, root.trimStart)
+        var clipEnd = root.trimEnd > clipStart ? root.trimEnd : (clipStart + Math.max(0.5, root.effectiveDuration))
+        var clipDur = Math.max(0.2, clipEnd - clipStart)
+        var rel = Math.max(0, root.currentSeconds - clipStart)
+        var spd = Math.max(0.25, root.playbackSpeed)
+        var effDur = Math.max(0.2, root.effectiveDuration > 0 ? root.effectiveDuration : (clipDur / spd))
+        var alpha = 1.0
+        if (root.videoFadeIn && effDur > 0.5) {
+            var fadeInSrc = Math.min(0.4, effDur * 0.25) * spd
+            if (fadeInSrc > 0.01 && rel < fadeInSrc)
+                alpha = Math.min(alpha, Math.max(0.0, rel / fadeInSrc))
+        }
+        if (root.videoFadeOut && effDur > 0.8) {
+            var fadeOutSrc = Math.min(0.5, effDur * 0.15) * spd
+            var rem = clipDur - rel
+            if (fadeOutSrc > 0.01 && rem < fadeOutSrc)
+                alpha = Math.min(alpha, Math.max(0.0, rem / fadeOutSrc))
+        }
+        return alpha
+    }
+
+    // Color preset parameters tuned to closely match FFmpeg's colorPresetFilter.
+    readonly property var colorParams: {
+        switch (root.colorPreset) {
+        case "warm":
+            return { brightness: 0.03, contrast: 0.05, saturation: 0.14, colorization: 0.14, tint: "#ffb86c" }
+        case "moody":
+            return { brightness: -0.07, contrast: 0.16, saturation: -0.24, colorization: 0.16, tint: "#4a78a8" }
+        case "vivid":
+            return { brightness: 0.04, contrast: 0.12, saturation: 0.36, colorization: 0.0, tint: "#ffffff" }
+        case "crisp":
+            return { brightness: 0.02, contrast: 0.16, saturation: 0.08, colorization: 0.0, tint: "#ffffff" }
+        case "bw":
+            return { brightness: 0.0, contrast: 0.18, saturation: -1.0, colorization: 0.0, tint: "#ffffff" }
+        default:
+            return { brightness: 0.0, contrast: 0.0, saturation: 0.0, colorization: 0.0, tint: "#ffffff" }
         }
     }
 
@@ -143,58 +202,292 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 4
 
-        // Transformed media + mask stage so flip/rotate preview matches FFmpeg order
+        readonly property var rm: {
+            var _w = width
+            var _h = height
+            var _vw = root.videoWidth
+            var _vh = root.videoHeight
+            return root.rawMetrics()
+        }
+
+        readonly property var vm: {
+            var _w = width
+            var _h = height
+            var _vw = root.videoWidth
+            var _vh = root.videoHeight
+            var _rot = root.rotateDegrees
+            var _ar = root.aspectRatio
+            var _rm = root.reframeMode
+            var _ro = root.reframeOffset
+            return root.viewportMetrics()
+        }
+
+        // Source stage: displays raw video directly in mask/compare/rendered-preview modes,
+        // and streams its live texture into frameViewport when liveEditsActive is true.
         Item {
-            id: mediaStage
-            property var m: {
-                var _w = contentArea.width
-                var _h = contentArea.height
-                var _r = root.rotateDegrees
-                var _vw = root.videoWidth
-                var _vh = root.videoHeight
-                return root.stageMetrics()
-            }
-            x: m.stageX
-            y: m.stageY
-            width: m.stageW
-            height: m.stageH
+            id: rawMediaStage
+            x: root.showingRenderedPreview ? 0 : contentArea.rm.x
+            y: root.showingRenderedPreview ? 0 : contentArea.rm.y
+            width: root.showingRenderedPreview ? contentArea.width : contentArea.rm.w
+            height: root.showingRenderedPreview ? contentArea.height : contentArea.rm.h
 
-            transform: [
-                Scale {
-                    origin.x: mediaStage.width * 0.5
-                    origin.y: mediaStage.height * 0.5
-                    xScale: root.flipHorizontal ? -1 : 1
-                },
-                Rotation {
-                    origin.x: mediaStage.width * 0.5
-                    origin.y: mediaStage.height * 0.5
-                    angle: root.rotateDegrees
+            Item {
+                id: rawMediaItem
+                anchors.fill: parent
+
+                Image {
+                    id: posterImage
+                    anchors.fill: parent
+                    source: root.showingRenderedPreview && root.previewThumbUrl.toString() !== ""
+                        ? root.previewThumbUrl
+                        : root.thumbUrl
+                    fillMode: root.showingRenderedPreview ? Image.PreserveAspectFit : Image.Stretch
+                    smooth: true
+                    cache: false
+                    visible: {
+                        // When holding Compare or editing masks while a rendered preview is loaded, force original poster.
+                        if ((root.compareOriginal || root.maskMode) && root.previewCacheReady)
+                            return true
+                        return !root.playing || !root.hasVideoFrame
+                    }
                 }
-            ]
 
-            Image {
-                id: posterImage
+                VideoOutput {
+                    id: liveVideoOutput
+                    anchors.fill: parent
+                    fillMode: VideoOutput.PreserveAspectFit
+                    visible: {
+                        if ((root.compareOriginal || root.maskMode) && root.previewCacheReady)
+                            return false
+                        return root.playing || root.hasVideoFrame
+                    }
+                }
+            }
+        }
+
+        // Live Edit Viewport: Crop & Fill / Blur Background -> Color Preset -> Vignette -> Text Overlay
+        Rectangle {
+            id: frameViewport
+            visible: root.liveEditsActive
+            x: contentArea.vm.x
+            y: contentArea.vm.y
+            width: contentArea.vm.w
+            height: contentArea.vm.h
+            color: "#000000"
+            clip: true
+            z: 1
+
+            // Composed video layers with native in-place MultiEffect color grading via layer.effect
+            Item {
+                id: composedMedia
                 anchors.fill: parent
-                source: root.thumbUrl
-                fillMode: Image.Stretch
-                smooth: true
-                cache: false
-                visible: !root.playing || !root.hasVideoFrame
+                opacity: root.liveFadeOpacity
+                layer.enabled: root.liveEditsActive && root.hasColorEffect
+                layer.smooth: true
+                layer.effect: MultiEffect {
+                    brightness: root.colorParams.brightness
+                    contrast: root.colorParams.contrast
+                    saturation: root.colorParams.saturation
+                    colorization: root.colorParams.colorization
+                    colorizationColor: root.colorParams.tint
+                    autoPaddingEnabled: false
+                }
+
+                // Blurred scaled background layer (only in Blur Background reframe mode)
+                Item {
+                    id: blurBgLayer
+                    visible: root.aspectRatio !== "original" && root.reframeMode === "blur"
+                    anchors.centerIn: parent
+                    width: contentArea.vm.coverW
+                    height: contentArea.vm.coverH
+                    layer.enabled: visible && root.liveEditsActive
+                    layer.smooth: true
+                    layer.effect: MultiEffect {
+                        blurEnabled: true
+                        blur: 0.85
+                        blurMax: 48
+                        autoPaddingEnabled: false
+                    }
+
+                    Item {
+                        width: contentArea.vm.bgInnerW
+                        height: contentArea.vm.bgInnerH
+                        anchors.centerIn: parent
+                        transform: [
+                            Scale {
+                                origin.x: width * 0.5
+                                origin.y: height * 0.5
+                                xScale: root.flipHorizontal ? -1 : 1
+                            },
+                            Rotation {
+                                origin.x: width * 0.5
+                                origin.y: height * 0.5
+                                angle: root.rotateDegrees
+                            }
+                        ]
+
+                        ShaderEffectSource {
+                            anchors.fill: parent
+                            sourceItem: rawMediaItem
+                            live: root.liveEditsActive && blurBgLayer.visible
+                            smooth: true
+                        }
+                    }
+                }
+
+                // Subtle darkening behind crisp foreground in Blur Background mode
+                Rectangle {
+                    visible: blurBgLayer.visible
+                    anchors.fill: parent
+                    color: "#22000000"
+                }
+
+                // Crisp foreground layer (contained in Blur mode, covered + focal-offset in Crop / Original)
+                Item {
+                    id: fgLayer
+                    x: contentArea.vm.fgX
+                    y: contentArea.vm.fgY
+                    width: contentArea.vm.fgW
+                    height: contentArea.vm.fgH
+
+                    Item {
+                        width: contentArea.vm.fgInnerW
+                        height: contentArea.vm.fgInnerH
+                        anchors.centerIn: parent
+                        transform: [
+                            Scale {
+                                origin.x: width * 0.5
+                                origin.y: height * 0.5
+                                xScale: root.flipHorizontal ? -1 : 1
+                            },
+                            Rotation {
+                                origin.x: width * 0.5
+                                origin.y: height * 0.5
+                                angle: root.rotateDegrees
+                            }
+                        ]
+
+                        ShaderEffectSource {
+                            anchors.fill: parent
+                            sourceItem: rawMediaItem
+                            hideSource: root.liveEditsActive
+                            live: root.liveEditsActive
+                            smooth: true
+                        }
+                    }
+                }
             }
 
-            VideoOutput {
-                id: liveVideoOutput
+            // Live Vignette radial darkening overlay
+            Canvas {
+                id: vignetteCanvas
                 anchors.fill: parent
-                fillMode: VideoOutput.PreserveAspectFit
-                visible: root.playing || root.hasVideoFrame
+                visible: root.liveEditsActive && root.vignette
+                opacity: root.liveFadeOpacity
+                z: 2
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    var cx = width * 0.5
+                    var cy = height * 0.5
+                    var maxR = Math.sqrt(cx * cx + cy * cy)
+                    if (maxR <= 1) return
+                    var grad = ctx.createRadialGradient(cx, cy, maxR * 0.35, cx, cy, maxR)
+                    grad.addColorStop(0.0, "rgba(0, 0, 0, 0.0)")
+                    grad.addColorStop(0.62, "rgba(0, 0, 0, 0.16)")
+                    grad.addColorStop(1.0, "rgba(0, 0, 0, 0.68)")
+                    ctx.fillStyle = grad
+                    ctx.fillRect(0, 0, width, height)
+                }
             }
 
-            // Existing delogo masks projected into source-pixel coordinates on the stage
+            // Live Quick Text Overlay positioned accurately inside the reframed viewport
+            Rectangle {
+                id: textOverlayBox
+                visible: root.liveEditsActive && root.overlayText.trim() !== ""
+                z: 3
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: {
+                    if (root.overlayPosition === "top")
+                        return Math.max(root.aspectRatio !== "original" ? 30 : 10, frameViewport.height * 0.09)
+                    if (root.overlayPosition === "center")
+                        return (frameViewport.height - height) * 0.5
+                    return Math.max(10, frameViewport.height - height - frameViewport.height * 0.08)
+                }
+                radius: Math.min(4, theme.radius)
+                color: "#73000000"
+                implicitWidth: Math.min(frameViewport.width - 16, previewTextLbl.implicitWidth + 18)
+                implicitHeight: previewTextLbl.implicitHeight + 10
+
+                Label {
+                    id: previewTextLbl
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, Math.max(20, frameViewport.width - 32))
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.overlayText.trim()
+                    font.pixelSize: Math.max(12, Math.min(24, Math.round(frameViewport.height / 18)))
+                    font.weight: Font.Bold
+                    color: "#ffffff"
+                    style: Text.Outline
+                    styleColor: "#d8000000"
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                }
+            }
+
+            // Subtle viewport frame border & aspect badge when reframed
+            Rectangle {
+                visible: root.aspectRatio !== "original"
+                anchors.fill: parent
+                color: "transparent"
+                border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.55)
+                border.width: 1
+                z: 4
+
+                Rectangle {
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 5
+                    radius: Math.min(4, theme.radius)
+                    color: "#cc111116"
+                    border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.6)
+                    border.width: 1
+                    implicitWidth: arLbl.implicitWidth + 10
+                    implicitHeight: 20
+
+                    Label {
+                        id: arLbl
+                        anchors.centerIn: parent
+                        text: root.reframeMode === "blur"
+                            ? qsTr("%1 · Blur").arg(root.aspectRatio)
+                            : root.aspectRatio
+                        font.pixelSize: 10
+                        font.family: "monospace"
+                        color: root.accentColor
+                    }
+                }
+            }
+        }
+
+        // Mask overlay container (shown in maskMode at exact 1:1 uncropped/untransformed source coordinates)
+        Item {
+            id: maskOverlayStage
+            visible: root.maskMode
+            x: contentArea.rm.x
+            y: contentArea.rm.y
+            width: contentArea.rm.w
+            height: contentArea.rm.h
+            z: 5
+
             Repeater {
                 model: root.masks
                 delegate: Rectangle {
                     id: maskRect
-                    property real sc: mediaStage.m.scale
+                    property real sc: contentArea.rm.scale
                     property bool isSelected: modelData.id === root.selectedMaskId
                     property bool activeAtPlayhead: {
                         if (!modelData.hasTimeRange)
@@ -234,7 +527,7 @@ Rectangle {
 
                     MouseArea {
                         anchors.fill: parent
-                        enabled: root.interactive
+                        enabled: root.interactive && root.maskMode
                         cursorShape: Qt.PointingHandCursor
                         onClicked: function(mouse) {
                             mouse.accepted = true
@@ -242,9 +535,8 @@ Rectangle {
                         }
                     }
 
-                    // Quick remove handle on selected mask
                     Rectangle {
-                        visible: maskRect.isSelected && root.interactive
+                        visible: maskRect.isSelected && root.interactive && root.maskMode
                         width: 18
                         height: 18
                         radius: 9
@@ -277,123 +569,10 @@ Rectangle {
             }
         }
 
-        // Subtle live aspect ratio reframe guide overlay
-        Item {
-            id: aspectGuideOverlay
-            anchors.fill: parent
-            z: 5
-            property var g: {
-                var _w = contentArea.width
-                var _h = contentArea.height
-                var _ar = root.aspectRatio
-                var _rm = root.reframeMode
-                var _ro = root.reframeOffset
-                var _rot = root.rotateDegrees
-                return root.aspectGuideRect()
-            }
-            visible: g.visible
-
-            // Dimmed outer crop bands when in Crop & Fill mode
-            Rectangle {
-                visible: root.reframeMode === "crop"
-                x: aspectGuideOverlay.g.dispX
-                y: aspectGuideOverlay.g.dispY
-                width: Math.max(0, aspectGuideOverlay.g.x - aspectGuideOverlay.g.dispX)
-                height: aspectGuideOverlay.g.dispH
-                color: "#8808080c"
-            }
-            Rectangle {
-                visible: root.reframeMode === "crop"
-                x: aspectGuideOverlay.g.x + aspectGuideOverlay.g.w
-                y: aspectGuideOverlay.g.dispY
-                width: Math.max(0, (aspectGuideOverlay.g.dispX + aspectGuideOverlay.g.dispW) - (aspectGuideOverlay.g.x + aspectGuideOverlay.g.w))
-                height: aspectGuideOverlay.g.dispH
-                color: "#8808080c"
-            }
-            Rectangle {
-                visible: root.reframeMode === "crop"
-                x: aspectGuideOverlay.g.x
-                y: aspectGuideOverlay.g.dispY
-                width: aspectGuideOverlay.g.w
-                height: Math.max(0, aspectGuideOverlay.g.y - aspectGuideOverlay.g.dispY)
-                color: "#8808080c"
-            }
-            Rectangle {
-                visible: root.reframeMode === "crop"
-                x: aspectGuideOverlay.g.x
-                y: aspectGuideOverlay.g.y + aspectGuideOverlay.g.h
-                width: aspectGuideOverlay.g.w
-                height: Math.max(0, (aspectGuideOverlay.g.dispY + aspectGuideOverlay.g.dispH) - (aspectGuideOverlay.g.y + aspectGuideOverlay.g.h))
-                color: "#8808080c"
-            }
-
-            // Target aspect frame border + badge
-            Rectangle {
-                x: aspectGuideOverlay.g.x
-                y: aspectGuideOverlay.g.y
-                width: aspectGuideOverlay.g.w
-                height: aspectGuideOverlay.g.h
-                color: "transparent"
-                border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.85)
-                border.width: 1.5
-
-                Rectangle {
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 6
-                    radius: Math.min(4, theme.radius)
-                    color: "#cc111116"
-                    border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.6)
-                    border.width: 1
-                    implicitWidth: arLbl.implicitWidth + 10
-                    implicitHeight: 20
-
-                    Label {
-                        id: arLbl
-                        anchors.centerIn: parent
-                        text: root.reframeMode === "blur"
-                            ? qsTr("%1 · Blur").arg(root.aspectRatio)
-                            : root.aspectRatio
-                        font.pixelSize: 10
-                        font.family: "monospace"
-                        color: root.accentColor
-                    }
-                }
-            }
-        }
-
-        // Live text overlay preview hint
-        Rectangle {
-            visible: root.overlayText.trim() !== ""
-            z: 6
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: {
-                if (root.overlayPosition === "top") return 14
-                if (root.overlayPosition === "center") return (contentArea.height - height) * 0.5
-                return Math.max(14, contentArea.height - height - 18)
-            }
-            radius: Math.min(4, theme.radius)
-            color: "#88000000"
-            implicitWidth: Math.min(contentArea.width - 24, previewTextLbl.implicitWidth + 16)
-            implicitHeight: previewTextLbl.implicitHeight + 8
-
-            Label {
-                id: previewTextLbl
-                anchors.centerIn: parent
-                width: Math.min(implicitWidth, contentArea.width - 40)
-                horizontalAlignment: Text.AlignHCenter
-                text: root.overlayText.trim()
-                font.pixelSize: 13
-                font.weight: Font.Bold
-                color: "#ffffff"
-                elide: Text.ElideRight
-            }
-        }
-
         // In-progress drag rectangle while drawing a mask
         Rectangle {
             id: draftRect
-            visible: drawArea.dragging
+            visible: drawArea.maskDragging
             x: Math.min(drawArea.startX, drawArea.curX)
             y: Math.min(drawArea.startY, drawArea.curY)
             width: Math.abs(drawArea.curX - drawArea.startX)
@@ -404,73 +583,134 @@ Rectangle {
             z: 7
         }
 
+        // Unified interaction area: mask drawing in maskMode, drag-to-reposition focal offset in Crop & Fill,
+        // or click to play/pause preview.
         MouseArea {
             id: drawArea
             anchors.fill: parent
             enabled: root.interactive
             hoverEnabled: true
             preventStealing: true
-            cursorShape: root.maskMode ? Qt.CrossCursor : Qt.PointingHandCursor
-            z: 2
+            cursorShape: {
+                if (root.maskMode) return Qt.CrossCursor
+                if (reframeDragging) return Qt.ClosedHandCursor
+                if (root.canDragReframe) return Qt.OpenHandCursor
+                return Qt.PointingHandCursor
+            }
+            z: 4
 
-            property bool dragging: false
+            property bool maskDragging: false
+            property bool reframeDragging: false
+            property bool movedEnough: false
             property real startX: 0
             property real startY: 0
             property real curX: 0
             property real curY: 0
+            property real startReframeOffset: 0
 
             onPressed: function(mouse) {
-                if (!root.maskMode)
+                movedEnough = false
+                if (root.maskMode) {
+                    var rm = contentArea.rm
+                    startX = Math.max(rm.x, Math.min(rm.x + rm.w, mouse.x))
+                    startY = Math.max(rm.y, Math.min(rm.y + rm.h, mouse.y))
+                    curX = startX
+                    curY = startY
+                    maskDragging = true
                     return
-                var m = mediaStage.m
-                startX = Math.max(m.dispX, Math.min(m.dispX + m.dispW, mouse.x))
-                startY = Math.max(m.dispY, Math.min(m.dispY + m.dispH, mouse.y))
-                curX = startX
-                curY = startY
-                dragging = true
+                }
+                startX = mouse.x
+                startY = mouse.y
+                startReframeOffset = root.reframeOffset
+                reframeDragging = root.canDragReframe
             }
 
             onPositionChanged: function(mouse) {
-                if (!dragging)
+                if (maskDragging) {
+                    var rm = contentArea.rm
+                    curX = Math.max(rm.x, Math.min(rm.x + rm.w, mouse.x))
+                    curY = Math.max(rm.y, Math.min(rm.y + rm.h, mouse.y))
                     return
-                var m = mediaStage.m
-                curX = Math.max(m.dispX, Math.min(m.dispX + m.dispW, mouse.x))
-                curY = Math.max(m.dispY, Math.min(m.dispY + m.dispH, mouse.y))
+                }
+                if (reframeDragging) {
+                    var dx = mouse.x - startX
+                    var dy = mouse.y - startY
+                    if (Math.abs(dx) > 4 || Math.abs(dy) > 4)
+                        movedEnough = true
+                    if (!movedEnough)
+                        return
+                    var vm = contentArea.vm
+                    var deltaOffset = 0.0
+                    if (vm.overflowX > 2)
+                        deltaOffset = -dx / (vm.overflowX * 0.5)
+                    else if (vm.overflowY > 2)
+                        deltaOffset = -dy / (vm.overflowY * 0.5)
+                    if (Math.abs(deltaOffset) > 0.001) {
+                        var next = Math.max(-1.0, Math.min(1.0, startReframeOffset + deltaOffset))
+                        root.reframeOffsetDragged(next)
+                    }
+                }
             }
 
             onReleased: {
-                if (!root.maskMode) {
+                if (maskDragging) {
+                    maskDragging = false
+                    var rw = Math.abs(curX - startX)
+                    var rh = Math.abs(curY - startY)
+                    if (rw < 6 || rh < 6) {
+                        root.maskSelected("")
+                        return
+                    }
+                    var rm = contentArea.rm
+                    if (rm.scale <= 0)
+                        return
+                    var px = Math.round((Math.min(startX, curX) - rm.x) / rm.scale)
+                    var py = Math.round((Math.min(startY, curY) - rm.y) / rm.scale)
+                    var pw = Math.round(rw / rm.scale)
+                    var ph = Math.round(rh / rm.scale)
+                    root.maskCreated(px, py, pw, ph)
+                    return
+                }
+                var wasDrag = reframeDragging && movedEnough
+                reframeDragging = false
+                movedEnough = false
+                if (!wasDrag)
                     root.togglePlayback()
-                    return
-                }
-                if (!dragging)
-                    return
-                dragging = false
+            }
 
-                var rw = Math.abs(curX - startX)
-                var rh = Math.abs(curY - startY)
-                if (rw < 6 || rh < 6) {
-                    root.maskSelected("")
-                    return
-                }
-
-                // Map dragged corners into mediaStage local coordinates so masks stay exact even if flipped/rotated.
-                var p1 = mediaStage.mapFromItem(drawArea, startX, startY)
-                var p2 = mediaStage.mapFromItem(drawArea, curX, curY)
-                var sc = mediaStage.m.scale
-                if (sc <= 0)
-                    return
-
-                var px = Math.round(Math.min(p1.x, p2.x) / sc)
-                var py = Math.round(Math.min(p1.y, p2.y) / sc)
-                var pw = Math.round(Math.abs(p2.x - p1.x) / sc)
-                var ph = Math.round(Math.abs(p2.y - p1.y) / sc)
-                root.maskCreated(px, py, pw, ph)
+            onCanceled: {
+                maskDragging = false
+                reframeDragging = false
+                movedEnough = false
             }
         }
     }
 
-    // Subtle floating badge when mask drawing mode is active
+    // Floating status pill: "Original" (Compare) or "Rendered Preview"
+    Rectangle {
+        visible: !root.maskMode && (root.compareOriginal || root.showingRenderedPreview)
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.margins: 10
+        radius: Math.min(4, theme.radius)
+        color: root.compareOriginal ? "#dd1f1a10" : "#dd111f18"
+        border.color: root.compareOriginal ? root.accentColor : "#34d399"
+        border.width: 1
+        implicitWidth: modePillLbl.implicitWidth + 16
+        implicitHeight: 24
+        z: 8
+
+        Label {
+            id: modePillLbl
+            anchors.centerIn: parent
+            text: root.compareOriginal ? qsTr("Original") : qsTr("Rendered Preview")
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            color: root.compareOriginal ? root.accentColor : "#86efac"
+        }
+    }
+
+    // Floating badge when mask drawing mode is active
     Rectangle {
         visible: root.maskMode
         anchors.top: parent.top
@@ -493,7 +733,7 @@ Rectangle {
         }
     }
 
-    // Subtle playback indicator in bottom-left corner
+    // Subtle playback / drag hint in bottom-left corner
     Rectangle {
         visible: !root.maskMode && (root.playing || drawArea.containsMouse)
         anchors.left: parent.left
@@ -510,7 +750,9 @@ Rectangle {
         Label {
             id: playBadge
             anchors.centerIn: parent
-            text: root.playing ? qsTr("■ Stop (P)") : qsTr("▶ Preview Synced (P)")
+            text: root.playing
+                ? qsTr("■ Stop (P)")
+                : (root.canDragReframe ? qsTr("▶ Preview (P) · Drag to pan crop") : qsTr("▶ Preview (P)"))
             font.pixelSize: 11
             color: root.playing ? root.accentColor : "#e6e6eb"
         }

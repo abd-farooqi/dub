@@ -185,6 +185,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool useHardwareEncode READ useHardwareEncode WRITE setUseHardwareEncode NOTIFY stateChanged)
 
     Q_PROPERTY(int activeEditCount READ activeEditCount NOTIFY stateChanged)
+    Q_PROPERTY(bool hasVideoEdits READ hasActiveVideoEdits NOTIFY stateChanged)
+    Q_PROPERTY(bool hasHeavyEffects READ hasHeavyEffects NOTIFY stateChanged)
+
+    Q_PROPERTY(bool renderingPreview READ renderingPreview NOTIFY previewCacheChanged)
+    Q_PROPERTY(bool previewCacheReady READ previewCacheReady NOTIFY previewCacheChanged)
+    Q_PROPERTY(QUrl previewCacheUrl READ previewCacheUrl NOTIFY previewCacheChanged)
+    Q_PROPERTY(QUrl previewThumbUrl READ previewThumbUrl NOTIFY previewCacheChanged)
 
     Q_PROPERTY(bool ytDlpAvailable READ ytDlpAvailable NOTIFY stateChanged)
     Q_PROPERTY(bool downloading READ downloading NOTIFY stateChanged)
@@ -196,6 +203,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY stateChanged)
     Q_PROPERTY(QString outputName READ outputName NOTIFY stateChanged)
+    Q_PROPERTY(QString defaultOutputName READ defaultOutputName NOTIFY stateChanged)
     Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY stateChanged)
 
@@ -323,18 +331,31 @@ public:
     void setUseHardwareEncode(bool enabled);
 
     int activeEditCount() const;
+    bool hasActiveVideoEdits() const { return !losslessVideo(); }
+    bool hasHeavyEffects() const;
     Q_INVOKABLE void resetVideoEdits();
+
+    bool renderingPreview() const { return m_renderingPreview; }
+    bool previewCacheReady() const { return !m_previewCacheUrl.isEmpty(); }
+    QUrl previewCacheUrl() const { return m_previewCacheUrl; }
+    QUrl previewThumbUrl() const { return m_previewThumbUrl; }
+    Q_INVOKABLE void renderPreview();
+    Q_INVOKABLE void cancelPreviewRender();
+    Q_INVOKABLE void invalidatePreviewCache();
 
     bool ytDlpAvailable() const { return !m_ytDlpBin.isEmpty(); }
     bool downloading() const { return m_downloading; }
     QString downloadTarget() const { return m_downloadTarget; }
 
     bool exporting() const { return m_exporting; }
-    bool canExport() const { return hasVideo() && hasAudio() && !m_exporting && !m_downloading && m_toolsAvailable; }
+    bool canExport() const {
+        return hasVideo() && (hasAudio() || hasActiveVideoEdits()) && !m_exporting && !m_downloading && m_toolsAvailable;
+    }
     bool toolsAvailable() const { return m_toolsAvailable; }
 
     QString outputPath() const { return m_outputPath; }
     QString outputName() const;
+    QString defaultOutputName() const;
     QString statusText() const { return m_statusText; }
     QString errorText() const { return m_errorText; }
 
@@ -368,7 +389,7 @@ public:
     Q_INVOKABLE QString formatTime(double seconds) const;
 
     static double parseTime(const QString &text, bool *ok = nullptr);
-    static QString defaultOutputPath(const QString &videoPath);
+    static QString defaultOutputPath(const QString &videoPath, bool hasReplacementAudio = true);
     static QString findLatestVideo(const QString &directory);
     static MediaProbe probeFile(const QString &ffprobeBin, const QString &path);
     static MaskBox clampMaskToVideo(const MaskBox &box, int videoWidth, int videoHeight);
@@ -385,6 +406,7 @@ public:
                                          bool includeVaapiUpload = false);
     static QStringList buildVidstabPass1Args(const ExportOptions &opts, const QString &trfPath);
     static QStringList buildFfmpegArgs(const ExportOptions &opts);
+    static QStringList buildPreviewRenderArgs(const ExportOptions &opts);
     static QStringList buildYtDlpArgs(const QString &url, const QString &downloadsDir, const QString &target);
     static QVariantList computePeaksFromPcm(const QByteArray &pcm16, int bucketCount = 160);
     static bool probeFilterAvailable(const QString &ffmpegBin, const QString &filterName);
@@ -400,6 +422,8 @@ signals:
     void effectiveDurationChanged();
     void waveformChanged();
     void masksChanged();
+    void previewCacheChanged();
+    void previewRenderFinished(bool ok, const QUrl &previewUrl);
     void exportFinished(bool ok, const QString &outputPath);
     void downloadFinished(bool ok, const QString &target, const QString &filePath);
 
@@ -410,6 +434,12 @@ private:
         ExtractingOriginalAudio,
         IsolatingVocals,
         MuxingFinal
+    };
+
+    enum class PreviewStage {
+        Idle,
+        StabilizingPass1,
+        Rendering
     };
 
     QString normalizePath(const QString &pathOrUrl) const;
@@ -428,6 +458,9 @@ private:
     void startFinalMuxStage(const QString &isolatedVocalsPath, bool allowHardwareEncode = true);
     void pushMaskUndoState();
     void clampRampToTrim();
+    void startPreviewFinalPass();
+    void finishPreviewFailure(const QString &message);
+    void generatePreviewThumbnail(const QString &previewVideoPath);
     static QString findIsolatedVocalsWav(const QString &stemsDir);
 
     FilePicker *m_picker = nullptr;
@@ -527,7 +560,18 @@ private:
     QString m_errorText;
 
     QProcess m_exportProcess;
+    QProcess m_previewProcess;
     QProcess m_waveformProcess;
     QProcess m_downloadProcess;
     QTemporaryDir m_thumbDir;
+
+    bool m_renderingPreview = false;
+    PreviewStage m_previewStage = PreviewStage::Idle;
+    std::unique_ptr<QTemporaryDir> m_previewCacheDir;
+    QString m_previewCachePath;
+    QUrl m_previewCacheUrl;
+    QUrl m_previewThumbUrl;
+    QString m_previewPendingPath;
+    QString m_previewPendingTrfPath;
+    int m_previewCounter = 0;
 };

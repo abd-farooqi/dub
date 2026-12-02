@@ -27,6 +27,10 @@ ApplicationWindow {
     property bool maskMode: false
     property string selectedMaskId: ""
     property bool videoHasFrame: false
+    property bool compareHold: false
+    property bool compareToggle: false
+    readonly property bool comparingOriginal: (compareHold || compareToggle) && !maskMode
+    readonly property bool usingRenderedPreview: backend.previewCacheReady && !comparingOriginal && !maskMode
 
     property bool modalOpen: helpVisible || libraryOpen || editDrawerOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
@@ -72,8 +76,13 @@ ApplicationWindow {
         if (!backend.hasVideo && !backend.hasAudio)
             return
         if (backend.hasVideo) {
-            videoPlayer.source = backend.videoUrl
-            videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+            if (win.usingRenderedPreview) {
+                videoPlayer.source = backend.previewCacheUrl
+                videoPlayer.position = 0
+            } else {
+                videoPlayer.source = backend.videoUrl
+                videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+            }
             videoPlayer.play()
         }
         if (backend.hasAudio) {
@@ -102,10 +111,20 @@ ApplicationWindow {
     MediaPlayer {
         id: videoPlayer
         videoOutput: videoCanvas.videoOutput
-        playbackRate: backend.playbackSpeed
+        property real livePlaybackRate: {
+            if (win.usingRenderedPreview)
+                return 1.0
+            if (backend.speedRampEnabled && playbackState === MediaPlayer.PlayingState) {
+                var relSec = (position / 1000.0) - backend.videoTrimStart
+                if (relSec >= backend.rampStart && relSec <= backend.rampEnd)
+                    return backend.rampSpeed
+            }
+            return backend.playbackSpeed
+        }
+        playbackRate: livePlaybackRate
         audioOutput: AudioOutput {
-            volume: backend.originalVolume
-            muted: backend.originalVolume <= 0.001
+            volume: backend.hasAudio ? backend.originalVolume : 1.0
+            muted: backend.hasAudio && backend.originalVolume <= 0.001
         }
         onPlaybackStateChanged: {
             if (playbackState === MediaPlayer.PlayingState)
@@ -113,6 +132,8 @@ ApplicationWindow {
         }
         onPositionChanged: {
             if (playbackState !== MediaPlayer.PlayingState)
+                return
+            if (win.usingRenderedPreview)
                 return
             var trimEndMs = Math.round((backend.videoTrimEnd > backend.videoTrimStart
                                         ? backend.videoTrimEnd : backend.videoDuration) * 1000)
@@ -162,13 +183,15 @@ ApplicationWindow {
                 win.maskMode = false
                 win.selectedMaskId = ""
                 win.videoHasFrame = false
+                win.compareHold = false
+                win.compareToggle = false
             }
         }
         function onAudioStartChanged() {
             if (win.previewPlaying && backend.hasAudio) {
                 audioPreview.position = Math.round(backend.audioStart * 1000)
                 if (backend.hasVideo && videoPlayer.playbackState === MediaPlayer.PlayingState)
-                    videoPlayer.position = Math.round(backend.videoTrimStart * 1000)
+                    videoPlayer.position = win.usingRenderedPreview ? 0 : Math.round(backend.videoTrimStart * 1000)
             }
         }
         function onTrimChanged() {
@@ -181,6 +204,19 @@ ApplicationWindow {
         function onMasksChanged() {
             if (win.selectedMaskId !== "" && win.selectedMaskObj() === null)
                 win.selectedMaskId = ""
+        }
+        function onPreviewCacheChanged() {
+            if (!backend.previewCacheReady && videoPlayer.playbackState === MediaPlayer.PlayingState &&
+                videoPlayer.source.toString().indexOf("preview_") >= 0) {
+                win.stopPreview()
+            }
+        }
+        function onPreviewRenderFinished(ok, previewUrl) {
+            if (ok) {
+                win.stopPreview()
+                win.compareToggle = false
+                win.startSyncedPreview()
+            }
         }
     }
 
@@ -196,6 +232,7 @@ ApplicationWindow {
             else if (win.editDrawerOpen) win.editDrawerOpen = false
             else if (win.libraryOpen) win.libraryOpen = false
             else if (win.maskMode) { win.maskMode = false; win.selectedMaskId = "" }
+            else if (win.compareToggle) win.compareToggle = false
             else win.stopPreview()
         }
     }
@@ -204,7 +241,36 @@ ApplicationWindow {
     Shortcut { sequence: "A"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.pickAudio() } }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.loadLatestDownload() } }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.togglePreview() } }
-    Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.maskMode = !win.maskMode } }
+    Shortcut {
+        sequence: "Shift+P"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.shortcutAllowed() && backend.hasVideo && backend.hasHeavyEffects &&
+                !backend.renderingPreview && !backend.exporting) {
+                backend.renderPreview()
+            }
+        }
+    }
+    Shortcut {
+        sequence: "\\"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.shortcutAllowed() && backend.hasVideo && !win.maskMode &&
+                (backend.hasVideoEdits || backend.previewCacheReady)) {
+                win.compareToggle = !win.compareToggle
+            }
+        }
+    }
+    Shortcut {
+        sequence: "M"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.shortcutAllowed() && backend.hasVideo) {
+                win.maskMode = !win.maskMode
+                if (win.maskMode) win.compareToggle = false
+            }
+        }
+    }
     Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.libraryOpen = false; win.editDrawerOpen = !win.editDrawerOpen } } }
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.editDrawerOpen = false; win.libraryOpen = !win.libraryOpen } } }
@@ -244,7 +310,7 @@ ApplicationWindow {
                         color: "#f4f4f6"
                     }
                     Label {
-                        text: qsTr("Replace, mix, and clean video audio")
+                        text: qsTr("Instant video edits & audio swapping")
                         font.pixelSize: 12
                         color: "#8e8e98"
                     }
@@ -423,7 +489,9 @@ ApplicationWindow {
                             Rectangle {
                                 visible: backend.hasVideo
                                 radius: Math.min(4, theme.radius)
-                                color: backend.originalVolume <= 0.001 ? "#271b1d" : "#1c2432"
+                                color: !backend.hasAudio
+                                    ? (backend.videoHasAudio ? "#1c2432" : "#22222b")
+                                    : (backend.originalVolume <= 0.001 ? "#271b1d" : "#1c2432")
                                 implicitWidth: origTag.implicitWidth + 12
                                 implicitHeight: 22
                                 Label {
@@ -431,6 +499,8 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     text: {
                                         var _ = translator.language
+                                        if (!backend.hasAudio)
+                                            return backend.videoHasAudio ? qsTr("Original audio") : qsTr("Silent video")
                                         if (backend.originalVolume <= 0.001)
                                             return qsTr("Audio muted")
                                         var pct = Math.round(backend.originalVolume * 100)
@@ -439,7 +509,9 @@ ApplicationWindow {
                                             : qsTr("Original %1%").arg(pct)
                                     }
                                     font.pixelSize: 11
-                                    color: backend.originalVolume <= 0.001 ? "#f28b82" : "#93c5fd"
+                                    color: !backend.hasAudio
+                                        ? (backend.videoHasAudio ? "#93c5fd" : "#9a9aa6")
+                                        : (backend.originalVolume <= 0.001 ? "#f28b82" : "#93c5fd")
                                 }
                             }
                         }
@@ -537,8 +609,11 @@ ApplicationWindow {
                                 id: videoCanvas
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumHeight: 200
+                                Layout.minimumHeight: 190
                                 thumbUrl: backend.videoThumbUrl
+                                previewThumbUrl: backend.previewThumbUrl
+                                previewCacheReady: backend.previewCacheReady
+                                compareOriginal: win.comparingOriginal
                                 videoWidth: backend.videoWidth
                                 videoHeight: backend.videoHeight
                                 masks: backend.masks
@@ -547,6 +622,10 @@ ApplicationWindow {
                                 playing: videoPlayer.playbackState === MediaPlayer.PlayingState
                                 hasVideoFrame: win.videoHasFrame
                                 currentSeconds: videoPlayer.position / 1000.0
+                                trimStart: backend.videoTrimStart
+                                trimEnd: backend.videoTrimEnd > 0 ? backend.videoTrimEnd : backend.videoDuration
+                                playbackSpeed: backend.playbackSpeed
+                                effectiveDuration: backend.effectiveDuration
                                 interactive: !backend.exporting
                                 accentColor: theme.accent
                                 flipHorizontal: backend.flipHorizontal
@@ -554,6 +633,10 @@ ApplicationWindow {
                                 aspectRatio: backend.aspectRatio
                                 reframeMode: backend.reframeMode
                                 reframeOffset: backend.reframeOffset
+                                colorPreset: backend.colorPreset
+                                vignette: backend.vignette
+                                videoFadeIn: backend.videoFadeIn
+                                videoFadeOut: backend.videoFadeOut
                                 overlayText: backend.overlayText
                                 overlayPosition: backend.overlayPosition
                                 onTogglePlayback: win.togglePreview()
@@ -567,6 +650,142 @@ ApplicationWindow {
                                     backend.removeMask(maskId)
                                     if (win.selectedMaskId === maskId)
                                         win.selectedMaskId = ""
+                                }
+                                onReframeOffsetDragged: function(off) { backend.reframeOffset = off }
+                            }
+
+                            // Video preview bar: Play/Stop + Compare (hold or \) + Render Preview (heavy effects)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Button {
+                                    id: previewPlayBtn
+                                    text: win.previewPlaying ? qsTr("■ Stop") : qsTr("▶ Preview")
+                                    enabled: !backend.exporting
+                                    implicitHeight: 28
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: win.togglePreview()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Play / stop preview (P)")
+                                    contentItem: Label {
+                                        text: previewPlayBtn.text
+                                        font.pixelSize: 11
+                                        font.weight: win.previewPlaying ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: win.previewPlaying ? theme.accent : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: previewPlayBtn.hovered ? "#252530" : "#1d1d25"
+                                        border.color: win.previewPlaying ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
+                                Label {
+                                    text: {
+                                        var _ = translator.language
+                                        var cur = videoPlayer.playbackState === MediaPlayer.PlayingState
+                                            ? (videoPlayer.position / 1000.0)
+                                            : (win.usingRenderedPreview ? 0 : backend.videoTrimStart)
+                                        return backend.formatTime(cur) + " / " + backend.formatTime(backend.effectiveDuration)
+                                    }
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: "#8e8e98"
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                // Render Preview button for heavy FFmpeg-only effects (delogo, optical flow, vidstab, reverse/boomerang, subtitles)
+                                Button {
+                                    id: renderPreviewBtn
+                                    visible: backend.hasHeavyEffects || backend.renderingPreview
+                                    text: backend.renderingPreview
+                                        ? qsTr("Cancel Preview")
+                                        : (backend.previewCacheReady ? qsTr("Preview Ready") : qsTr("Render Preview"))
+                                    enabled: !backend.exporting && !backend.downloading
+                                    implicitHeight: 28
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onClicked: {
+                                        if (backend.renderingPreview)
+                                            backend.cancelPreviewRender()
+                                        else
+                                            backend.renderPreview()
+                                    }
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Render fast 720p preview for heavy effects (Shift+P)")
+                                    contentItem: RowLayout {
+                                        spacing: 5
+                                        BusyIndicator {
+                                            visible: backend.renderingPreview
+                                            running: backend.renderingPreview
+                                            implicitWidth: 14
+                                            implicitHeight: 14
+                                            Layout.alignment: Qt.AlignVCenter
+                                        }
+                                        Label {
+                                            text: renderPreviewBtn.text
+                                            font.pixelSize: 11
+                                            font.weight: backend.previewCacheReady ? Font.DemiBold : Font.Normal
+                                            verticalAlignment: Text.AlignVCenter
+                                            Layout.alignment: Qt.AlignVCenter
+                                            color: backend.renderingPreview ? theme.accent
+                                                 : backend.previewCacheReady ? "#86efac"
+                                                 : "#d6d6de"
+                                        }
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: backend.previewCacheReady ? "#14241c" : (renderPreviewBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: backend.renderingPreview ? theme.accent
+                                                    : backend.previewCacheReady ? "#34d399"
+                                                    : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+
+                                // Hold-to-Compare (Before / After) button
+                                Button {
+                                    id: compareBtn
+                                    text: qsTr("Compare")
+                                    enabled: !backend.exporting && !win.maskMode && (backend.hasVideoEdits || backend.previewCacheReady)
+                                    implicitHeight: 28
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    onPressed: win.compareHold = true
+                                    onReleased: win.compareHold = false
+                                    onCanceled: win.compareHold = false
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Hold to see original unedited video (\\ to toggle)")
+                                    contentItem: Label {
+                                        text: compareBtn.text
+                                        font.pixelSize: 11
+                                        font.weight: win.comparingOriginal ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: !compareBtn.enabled ? "#5e5e6a"
+                                             : win.comparingOriginal ? theme.accentForeground
+                                             : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: !compareBtn.enabled ? "#17171d"
+                                             : win.comparingOriginal ? theme.accent
+                                             : (compareBtn.hovered ? "#252530" : "#1d1d25")
+                                        border.color: win.comparingOriginal ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
                                 }
                             }
 
@@ -979,6 +1198,21 @@ ApplicationWindow {
                             Item { Layout.fillWidth: true }
 
                             Rectangle {
+                                visible: backend.hasVideo && !backend.hasAudio
+                                radius: Math.min(4, theme.radius)
+                                color: "#1d1d25"
+                                implicitWidth: optAudioTag.implicitWidth + 12
+                                implicitHeight: 22
+                                Label {
+                                    id: optAudioTag
+                                    anchors.centerIn: parent
+                                    text: qsTr("Optional")
+                                    font.pixelSize: 11
+                                    color: "#8e8e98"
+                                }
+                            }
+
+                            Rectangle {
                                 visible: backend.hasAudio && backend.hasVideo && backend.audioDuration > 0 &&
                                          (backend.audioDuration - backend.audioStart) < backend.effectiveDuration
                                 radius: Math.min(4, theme.radius)
@@ -1034,7 +1268,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Scrub the waveform to pick the exact drop, mix with original speech, or load a saved bookmark.")
+                                    text: qsTr("Optional — leave empty to export video edits with original audio, or drop a track to swap/mix.")
                                     font.pixelSize: 12
                                     color: "#7f7f8a"
                                     wrapMode: Text.WordWrap
@@ -1452,8 +1686,10 @@ ApplicationWindow {
                             if (backend.errorText !== "") return backend.errorText
                             if (backend.statusText !== "") return backend.statusText
                             if (backend.canExport)
-                                return qsTr("Ready — press Space to save %1").arg(backend.videoName.replace(/\.[^.]+$/, "") + "_dubbed.mp4")
-                            return qsTr("Select a target video and an audio source to begin")
+                                return qsTr("Ready — press Space to save %1").arg(backend.defaultOutputName)
+                            if (backend.hasVideo)
+                                return qsTr("Add a video edit (E) or choose an audio source to export")
+                            return qsTr("Select a target video to edit or swap its audio")
                         }
                     }
 
@@ -1482,7 +1718,9 @@ ApplicationWindow {
                         id: exportBtn
                         text: backend.exporting
                             ? qsTr("Working…")
-                            : (backend.losslessVideo ? qsTr("Swap Audio") : qsTr("Render Video"))
+                            : (!backend.hasAudio
+                                ? qsTr("Export Video")
+                                : (backend.losslessVideo ? qsTr("Swap Audio") : qsTr("Render Video")))
                         enabled: backend.canExport
                         leftPadding: 18
                         rightPadding: 18
@@ -1809,13 +2047,15 @@ ApplicationWindow {
                             { k: "A", d: qsTr("Choose audio or video source") },
                             { k: "U", d: qsTr("Download video or audio from URL") },
                             { k: "P", d: qsTr("Play / stop synced video & audio preview") },
+                            { k: "Shift+P", d: qsTr("Render quick 720p preview for heavy effects") },
+                            { k: "\\", d: qsTr("Compare before / after (toggle original)") },
                             { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
                             { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
-                            { k: "E", d: qsTr("Toggle video edits drawer") },
+                            { k: "E", d: qsTr("Toggle video edits & recipes drawer") },
                             { k: "Ctrl+Z", d: qsTr("Undo mask (Ctrl+Shift+Z: redo)") },
                             { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
                             { k: "S", d: qsTr("Toggle saved audio library drawer") },
-                            { k: "Space", d: qsTr("Swap audio and save beside video") },
+                            { k: "Space", d: qsTr("Export video / swap audio beside source") },
                             { k: "Ctrl+S", d: qsTr("Save output to custom location") },
                             { k: "O", d: qsTr("Open exported video") },
                             { k: "R", d: qsTr("Reset both slots") },

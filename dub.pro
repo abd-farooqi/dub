@@ -9,6 +9,7 @@ HEADERS += \
     src/filepicker.h \
     src/library.h \
     src/portalfilepicker.h \
+    src/recipes.h \
     src/theme.h \
     src/translator.h
 
@@ -17,6 +18,7 @@ SOURCES += \
     src/backend.cpp \
     src/library.cpp \
     src/portalfilepicker.cpp \
+    src/recipes.cpp \
     src/theme.cpp \
     src/translator.cpp
 

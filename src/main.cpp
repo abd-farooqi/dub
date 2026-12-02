@@ -14,12 +14,13 @@
 #include "backend.h"
 #include "library.h"
 #include "portalfilepicker.h"
+#include "recipes.h"
 #include "theme.h"
 #include "translator.h"
 
 namespace {
 
-int runCliSwap(int argc, char *argv[]) {
+int runCli(int argc, char *argv[], bool editMode) {
     QString videoArg, audioArg, outArg, startArg, trimStartArg, trimEndArg;
     QString smoothArg = "off";
     QString rampStartArg, rampEndArg;
@@ -32,6 +33,7 @@ int runCliSwap(int argc, char *argv[]) {
     QString subtitleArg;
 
     double origVol = 0.0;
+    bool origVolSet = false;
     double newVol = 1.0;
     double speed = 1.0;
     double rampSpeed = 0.5;
@@ -56,10 +58,12 @@ int runCliSwap(int argc, char *argv[]) {
 
     const auto printUsage = [](FILE *stream) {
         std::fprintf(stream,
-            "Usage: dub swap <video|latest> <audio-source> [OPTIONS]\n"
+            "Usage:\n"
+            "  dub swap <video|latest> <audio-source> [OPTIONS]\n"
+            "  dub edit <video|latest> [audio-source] [OPTIONS]\n"
             "  Audio:\n"
             "    --start TIME             Start offset in replacement audio\n"
-            "    --orig-vol 0..1          Original video audio volume (default 0)\n"
+            "    --orig-vol 0..1          Original video audio volume (default 0 for swap, 1 for edit)\n"
             "    --new-vol 0..1.5         Replacement audio volume (default 1)\n"
             "    --fade-in / --fade-out   Audio fade in / out (--fade alias for --fade-out)\n"
             "    --normalize              Loudness normalization (-14 LUFS)\n"
@@ -98,6 +102,7 @@ int runCliSwap(int argc, char *argv[]) {
             outArg = QString::fromLocal8Bit(argv[++i]);
         } else if (a == "--orig-vol" && i + 1 < argc) {
             origVol = QString::fromLocal8Bit(argv[++i]).toDouble();
+            origVolSet = true;
         } else if (a == "--new-vol" && i + 1 < argc) {
             newVol = QString::fromLocal8Bit(argv[++i]).toDouble();
         } else if (a == "--trim-start" && i + 1 < argc) {
@@ -170,13 +175,14 @@ int runCliSwap(int argc, char *argv[]) {
         }
     }
 
-    if (pos.size() < 2) {
+    if (pos.isEmpty() || (!editMode && pos.size() < 2)) {
         printUsage(stderr);
         return 1;
     }
 
     videoArg = pos[0];
-    audioArg = pos[1];
+    if (pos.size() >= 2)
+        audioArg = pos[1];
 
     Backend backend;
     if (videoArg == "latest") {
@@ -190,10 +196,13 @@ int runCliSwap(int argc, char *argv[]) {
         return 1;
     }
 
-    if (!backend.setAudioPath(audioArg)) {
+    if (!audioArg.isEmpty() && !backend.setAudioPath(audioArg)) {
         std::fprintf(stderr, "%s\n", backend.errorText().toUtf8().constData());
         return 1;
     }
+
+    if (!origVolSet && audioArg.isEmpty())
+        origVol = 1.0;
 
     if (!startArg.isEmpty()) {
         if (!backend.setAudioStartFromText(startArg)) {
@@ -274,7 +283,9 @@ int runCliSwap(int argc, char *argv[]) {
         }
     }
 
-    const QString dest = outArg.isEmpty() ? Backend::defaultOutputPath(backend.videoPath()) : outArg;
+    const QString dest = outArg.isEmpty()
+        ? Backend::defaultOutputPath(backend.videoPath(), backend.hasAudio())
+        : outArg;
     QString err;
     if (!backend.exportToSync(dest, &err)) {
         std::fprintf(stderr, "%s\n", err.toUtf8().constData());
@@ -300,18 +311,20 @@ int runCliSwap(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-    const bool isCliSwap = (argc >= 2 && QString::fromLocal8Bit(argv[1]) == "swap");
-    if (isCliSwap)
+    const QString subcmd = (argc >= 2) ? QString::fromLocal8Bit(argv[1]) : QString();
+    const bool isCliSwap = (subcmd == "swap");
+    const bool isCliEdit = (subcmd == "edit");
+    if (isCliSwap || isCliEdit)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("dub");
-    app.setApplicationVersion("0.3.0");
+    app.setApplicationVersion("0.4.0");
     app.setDesktopFileName("dub");
     app.setWindowIcon(QIcon::fromTheme("dub"));
 
-    if (isCliSwap)
-        return runCliSwap(argc, argv);
+    if (isCliSwap || isCliEdit)
+        return runCli(argc, argv, isCliEdit);
 
     QQuickStyle::setStyle("Material");
 
@@ -322,6 +335,7 @@ int main(int argc, char *argv[]) {
     PortalFilePicker picker;
     Backend backend(&picker);
     AudioLibrary library(&picker);
+    EditRecipes recipes;
 
     // Allow launching with 1 or 2 files: `dub video.mp4 [audio.mp4]`
     const QStringList args = app.arguments();
@@ -336,6 +350,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("library", &library);
+    engine.rootContext()->setContextProperty("recipes", &recipes);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
