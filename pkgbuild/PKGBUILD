@@ -1,7 +1,7 @@
 pkgname=dub
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc='Replace, mix, and clean video audio with waveform scrubbing, logo masking, and 1080p enhance'
+pkgdesc='Replace, mix, and edit video audio with speed ramps, reframing, color presets, stabilization, and GPU encode'
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal' 'ffmpeg')

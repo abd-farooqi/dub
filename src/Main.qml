@@ -20,6 +20,7 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool libraryOpen: false
+    property bool editDrawerOpen: false
     property bool urlDialogOpen: false
     property string urlDialogTarget: "video"
     property bool bookmarkDialogOpen: false
@@ -27,7 +28,7 @@ ApplicationWindow {
     property string selectedMaskId: ""
     property bool videoHasFrame: false
 
-    property bool modalOpen: helpVisible || libraryOpen || urlDialogOpen || bookmarkDialogOpen
+    property bool modalOpen: helpVisible || libraryOpen || editDrawerOpen || urlDialogOpen || bookmarkDialogOpen
     property bool previewPlaying: videoPlayer.playbackState === MediaPlayer.PlayingState ||
                                   audioPreview.playbackState === MediaPlayer.PlayingState
 
@@ -101,6 +102,7 @@ ApplicationWindow {
     MediaPlayer {
         id: videoPlayer
         videoOutput: videoCanvas.videoOutput
+        playbackRate: backend.playbackSpeed
         audioOutput: AudioOutput {
             volume: backend.originalVolume
             muted: backend.originalVolume <= 0.001
@@ -191,6 +193,7 @@ ApplicationWindow {
             if (win.helpVisible) win.helpVisible = false
             else if (win.urlDialogOpen) win.urlDialogOpen = false
             else if (win.bookmarkDialogOpen) win.bookmarkDialogOpen = false
+            else if (win.editDrawerOpen) win.editDrawerOpen = false
             else if (win.libraryOpen) win.libraryOpen = false
             else if (win.maskMode) { win.maskMode = false; win.selectedMaskId = "" }
             else win.stopPreview()
@@ -202,8 +205,9 @@ ApplicationWindow {
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) backend.loadLatestDownload() } }
     Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.togglePreview() } }
     Shortcut { sequence: "M"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasVideo) win.maskMode = !win.maskMode } }
+    Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.libraryOpen = false; win.editDrawerOpen = !win.editDrawerOpen } } }
     Shortcut { sequence: "B"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) win.openBookmarkDialog() } }
-    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) win.libraryOpen = !win.libraryOpen } }
+    Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; onActivated: { if (!win.typingInField() && !win.helpVisible && !win.urlDialogOpen && !win.bookmarkDialogOpen) { win.editDrawerOpen = false; win.libraryOpen = !win.libraryOpen } } }
     Shortcut { sequence: "U"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed()) win.openUrlDialog(backend.hasVideo ? "audio" : "video") } }
     Shortcut { sequence: "["; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(-1) } }
     Shortcut { sequence: "]"; context: Qt.ApplicationShortcut; onActivated: { if (win.shortcutAllowed() && backend.hasAudio) backend.nudgeAudioStart(1) } }
@@ -252,7 +256,10 @@ ApplicationWindow {
                     text: qsTr("Library")
                     flat: true
                     enabled: !backend.exporting
-                    onClicked: win.libraryOpen = true
+                    onClicked: {
+                        win.editDrawerOpen = false
+                        win.libraryOpen = true
+                    }
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Saved audio timestamps & pinned folder (S)")
                 }
@@ -542,6 +549,13 @@ ApplicationWindow {
                                 currentSeconds: videoPlayer.position / 1000.0
                                 interactive: !backend.exporting
                                 accentColor: theme.accent
+                                flipHorizontal: backend.flipHorizontal
+                                rotateDegrees: backend.rotateDegrees
+                                aspectRatio: backend.aspectRatio
+                                reframeMode: backend.reframeMode
+                                reframeOffset: backend.reframeOffset
+                                overlayText: backend.overlayText
+                                overlayPosition: backend.overlayPosition
                                 onTogglePlayback: win.togglePreview()
                                 onMaskCreated: function(x, y, w, h) {
                                     var id = backend.addMask(x, y, w, h)
@@ -766,6 +780,127 @@ ApplicationWindow {
                                 }
 
                                 Item { Layout.fillWidth: true }
+
+                                Button {
+                                    id: editDrawerBtn
+                                    text: backend.activeEditCount > 0
+                                        ? qsTr("Edit (%1)").arg(backend.activeEditCount)
+                                        : qsTr("Edit")
+                                    enabled: !backend.exporting
+                                    implicitHeight: 32
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    onClicked: {
+                                        win.libraryOpen = false
+                                        win.editDrawerOpen = true
+                                    }
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Speed, reframe, color, fades, stabilization & text (E)")
+                                    contentItem: Label {
+                                        text: editDrawerBtn.text
+                                        font.pixelSize: 12
+                                        font.weight: backend.activeEditCount > 0 ? Font.DemiBold : Font.Normal
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: backend.activeEditCount > 0 ? theme.accent : "#d6d6de"
+                                    }
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: editDrawerBtn.hovered ? "#252530" : "#1d1d25"
+                                        border.color: backend.activeEditCount > 0 ? theme.accent : "#32323e"
+                                        border.width: 1
+                                    }
+                                }
+                            }
+
+                            // Compact active-edit chips (click any chip to open Edit Drawer)
+                            Flow {
+                                id: activeChipsFlow
+                                Layout.fillWidth: true
+                                spacing: 5
+                                property color accentCol: theme.accent
+                                property var chipList: {
+                                    var _ = translator.language
+                                    var list = []
+                                    if (Math.abs(backend.playbackSpeed - 1.0) > 0.005) {
+                                        var spdStr = Number(backend.playbackSpeed.toFixed(2)) + "×"
+                                        if (backend.playbackSpeed < 0.99 && backend.smoothSlowMo !== "off")
+                                            spdStr += backend.smoothSlowMo === "optical" ? " · " + qsTr("Flow") : " · 60fps"
+                                        list.push(spdStr)
+                                    }
+                                    if (backend.speedRampEnabled)
+                                        list.push(qsTr("Ramp %1×").arg(Number(backend.rampSpeed.toFixed(2))))
+                                    if (backend.aspectRatio !== "original")
+                                        list.push(backend.reframeMode === "blur"
+                                                  ? qsTr("%1 Blur").arg(backend.aspectRatio)
+                                                  : backend.aspectRatio)
+                                    if (backend.flipHorizontal)
+                                        list.push(qsTr("Flip"))
+                                    if (backend.rotateDegrees !== 0)
+                                        list.push(backend.rotateDegrees + "°")
+                                    if (backend.colorPreset !== "none") {
+                                        var presets = {
+                                            "warm": qsTr("Warm"),
+                                            "moody": qsTr("Moody"),
+                                            "vivid": qsTr("Vivid"),
+                                            "crisp": qsTr("Crisp"),
+                                            "bw": qsTr("B&W")
+                                        }
+                                        list.push(presets[backend.colorPreset] || backend.colorPreset)
+                                    }
+                                    if (backend.vignette)
+                                        list.push(qsTr("Vignette"))
+                                    if (backend.videoFadeIn || backend.videoFadeOut)
+                                        list.push(qsTr("Fade"))
+                                    if (backend.playbackMode === "reverse")
+                                        list.push(qsTr("Reverse"))
+                                    else if (backend.playbackMode === "boomerang")
+                                        list.push(qsTr("Boomerang"))
+                                    if (backend.freezeStartSec > 0.01 || backend.freezeEndSec > 0.01)
+                                        list.push(qsTr("Freeze"))
+                                    if (backend.stabilizeVideo)
+                                        list.push(qsTr("Stab"))
+                                    if (backend.overlayText.trim() !== "")
+                                        list.push(qsTr("Text"))
+                                    if (backend.subtitlePath !== "")
+                                        list.push(qsTr("Subs"))
+                                    if (backend.useHardwareEncode && backend.hwEncoderAvailable)
+                                        list.push("GPU")
+                                    return list
+                                }
+                                visible: chipList.length > 0
+
+                                Repeater {
+                                    model: activeChipsFlow.chipList
+                                    delegate: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: chipHover.containsMouse ? "#2c281c" : "#201e17"
+                                        border.color: Qt.rgba(activeChipsFlow.accentCol.r, activeChipsFlow.accentCol.g, activeChipsFlow.accentCol.b, 0.55)
+                                        border.width: 1
+                                        implicitWidth: chipLbl.implicitWidth + 12
+                                        implicitHeight: 20
+
+                                        Label {
+                                            id: chipLbl
+                                            anchors.centerIn: parent
+                                            text: modelData
+                                            font.pixelSize: 10
+                                            font.weight: Font.Medium
+                                            color: theme.accent
+                                        }
+
+                                        MouseArea {
+                                            id: chipHover
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                win.libraryOpen = false
+                                                win.editDrawerOpen = true
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Video filename + actions row
@@ -1389,6 +1524,12 @@ ApplicationWindow {
             }
         }
 
+        // Slide-over Video Edits Drawer (E)
+        EditDrawer {
+            drawerOpen: win.editDrawerOpen
+            onCloseRequested: win.editDrawerOpen = false
+        }
+
         // Paste URL Dialog (U)
         Rectangle {
             anchors.fill: parent
@@ -1670,6 +1811,7 @@ ApplicationWindow {
                             { k: "P", d: qsTr("Play / stop synced video & audio preview") },
                             { k: "[ / ]", d: qsTr("Nudge audio start by 1s (Shift: 5s)") },
                             { k: "M", d: qsTr("Toggle logo / caption mask drawing mode") },
+                            { k: "E", d: qsTr("Toggle video edits drawer") },
                             { k: "Ctrl+Z", d: qsTr("Undo mask (Ctrl+Shift+Z: redo)") },
                             { k: "B", d: qsTr("Bookmark current audio & start timestamp") },
                             { k: "S", d: qsTr("Toggle saved audio library drawer") },

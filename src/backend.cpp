@@ -6,9 +6,11 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
@@ -34,6 +36,100 @@ QString findToolExecutable(const QString &name) {
     return {};
 }
 
+struct SpeedSegment {
+    double start = 0.0;
+    double end = 0.0;
+    double speed = 1.0;
+};
+
+QList<SpeedSegment> buildSpeedSegments(const ExportOptions &opts) {
+    QList<SpeedSegment> segs;
+    const double trimDur = Backend::computeTrimmedDuration(opts);
+    if (!opts.speedRampEnabled || trimDur <= 0.2)
+        return segs;
+
+    const double baseSpeed = std::clamp(opts.playbackSpeed, 0.25, 2.0);
+    const double rSpeed = std::clamp(opts.rampSpeed, 0.25, 0.75);
+    const double rStart = std::clamp(opts.rampStart, 0.0, trimDur);
+    const double rEnd = std::clamp(opts.rampEnd, rStart, trimDur);
+    if (rEnd - rStart <= 0.05)
+        return segs;
+
+    if (rStart > 0.05)
+        segs.append({0.0, rStart, baseSpeed});
+    segs.append({rStart, rEnd, rSpeed});
+    if (trimDur - rEnd > 0.05)
+        segs.append({rEnd, trimDur, baseSpeed});
+    return segs;
+}
+
+bool parseAspectRatio(const QString &ratio, double *numOut, double *denOut) {
+    if (ratio == "9:16") {
+        *numOut = 9.0; *denOut = 16.0; return true;
+    }
+    if (ratio == "4:5") {
+        *numOut = 4.0; *denOut = 5.0; return true;
+    }
+    if (ratio == "1:1") {
+        *numOut = 1.0; *denOut = 1.0; return true;
+    }
+    if (ratio == "16:9") {
+        *numOut = 16.0; *denOut = 9.0; return true;
+    }
+    return false;
+}
+
+int makeEven(int v, int minimum = 2) {
+    int e = v - (v % 2);
+    return std::max(minimum, e);
+}
+
+QString colorPresetFilter(const QString &preset) {
+    if (preset == "warm")
+        return "colorbalance=rs=0.06:gs=0.02:bs=-0.06:rm=0.04:bm=-0.04,eq=saturation=1.10:contrast=1.03";
+    if (preset == "moody")
+        return "colorbalance=rs=-0.04:gs=-0.02:bs=0.06:rm=-0.03:bm=0.05,eq=contrast=1.12:brightness=-0.04:saturation=0.82";
+    if (preset == "vivid")
+        return "eq=saturation=1.32:contrast=1.08:brightness=0.02";
+    if (preset == "crisp")
+        return "eq=contrast=1.10:saturation=1.05:gamma=0.96,unsharp=3:3:0.5:3:3:0.0";
+    if (preset == "bw")
+        return "hue=s=0,eq=contrast=1.14";
+    return {};
+}
+
+struct CachedCapabilities {
+    bool vidstab = false;
+    QString hwEncoder;
+    QString vaapiDevice;
+};
+
+QHash<QString, CachedCapabilities> &capabilityCache() {
+    static QHash<QString, CachedCapabilities> cache;
+    return cache;
+}
+
+QString findVaapiRenderDevice() {
+    if (QFileInfo::exists("/dev/dri/renderD128"))
+        return "/dev/dri/renderD128";
+    QDir dri("/dev/dri");
+    if (!dri.exists())
+        return {};
+    const QStringList entries = dri.entryList({"renderD*"}, QDir::System | QDir::Readable, QDir::Name);
+    if (!entries.isEmpty())
+        return "/dev/dri/" + entries.first();
+    return {};
+}
+
+bool testEncoderLaunch(const QString &ffmpegBin, const QStringList &extraArgs) {
+    QProcess proc;
+    QStringList args{"-hide_banner", "-v", "error", "-y"};
+    args << extraArgs;
+    args << "-f" << "null" << "-";
+    proc.start(ffmpegBin, args);
+    return proc.waitForFinished(4000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
 } // namespace
 
 Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *parent)
@@ -48,17 +144,32 @@ Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *paren
 
     m_lastVideoDir = m_downloadsDir;
     m_lastAudioDir = m_downloadsDir;
+    m_lastSubtitleDir = m_downloadsDir;
     m_toolsAvailable = !m_ffmpegBin.isEmpty() && !m_ffprobeBin.isEmpty();
     detectVocalSeparator();
+    detectFfmpegCapabilities();
 
     if (!m_toolsAvailable) {
         m_errorText = tr("ffmpeg and ffprobe are required. Install ffmpeg to swap audio.");
     }
 
-    // Export process handles both direct FFmpeg swaps and the multi-stage AI vocal pipeline.
+    // Export process handles vidstab pass 1, AI vocal isolation, and final mux with GPU fallback.
     connect(&m_exportProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         if (!m_exporting)
             return;
+
+        if (m_exportStage == ExportStage::StabilizingPass1) {
+            if (code != 0 || status != QProcess::NormalExit || m_pendingTrfPath.isEmpty() ||
+                !QFileInfo::exists(m_pendingTrfPath)) {
+                const QString stderrText = QString::fromUtf8(m_exportProcess.readAllStandardError()).trimmed();
+                finishExportFailure(stderrText.isEmpty()
+                    ? tr("Video stabilization analysis failed (exit code %1).").arg(code)
+                    : tr("Video stabilization failed: %1").arg(stderrText.section('\n', -1)));
+                return;
+            }
+            startAudioPrepOrFinalMux();
+            return;
+        }
 
         if (m_exportStage == ExportStage::ExtractingOriginalAudio) {
             if (code != 0 || status != QProcess::NormalExit || !m_exportWorkDir ||
@@ -85,17 +196,31 @@ Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *paren
                     : tr("Vocal separation failed: %1").arg(stderrText.section('\n', -1)));
                 return;
             }
-            startFinalMuxStage(vocalsWav);
+            m_pendingVocalsPath = vocalsWav;
+            startFinalMuxStage(vocalsWav, true);
             return;
         }
 
-        // ExportStage::MuxingFinal
+        // ExportStage::MuxingFinal — retry once with software libx264 if GPU encoding fails.
+        if ((code != 0 || status != QProcess::NormalExit || !QFileInfo::exists(m_pendingTempPath)) &&
+            m_tryingHardwareEncode) {
+            QFile::remove(m_pendingTempPath);
+            m_tryingHardwareEncode = false;
+            m_statusText = tr("Hardware encode failed — retrying with libx264…");
+            emit stateChanged();
+            startFinalMuxStage(m_pendingVocalsPath, false);
+            return;
+        }
+
         const QString tempPath = m_pendingTempPath;
         const QString destPath = m_pendingDestPath;
         m_exporting = false;
         m_exportStage = ExportStage::Idle;
+        m_tryingHardwareEncode = false;
         m_pendingTempPath.clear();
         m_pendingDestPath.clear();
+        m_pendingTrfPath.clear();
+        m_pendingVocalsPath.clear();
         m_exportWorkDir.reset();
 
         if (code != 0 || status != QProcess::NormalExit || !QFileInfo::exists(tempPath)) {
@@ -241,6 +366,101 @@ void Backend::detectVocalSeparator() {
     m_vocalSeparatorTool.clear();
 }
 
+bool Backend::probeFilterAvailable(const QString &ffmpegBin, const QString &filterName) {
+    if (ffmpegBin.isEmpty() || filterName.isEmpty())
+        return false;
+    QProcess proc;
+    proc.start(ffmpegBin, {"-hide_banner", "-filters"});
+    if (!proc.waitForFinished(5000) || proc.exitCode() != 0)
+        return false;
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+    const QRegularExpression re(QString("\\b%1\\b").arg(QRegularExpression::escape(filterName)));
+    return re.match(out).hasMatch();
+}
+
+QString Backend::detectHardwareEncoder(const QString &ffmpegBin, QString *vaapiDeviceOut) {
+    if (vaapiDeviceOut)
+        vaapiDeviceOut->clear();
+    if (ffmpegBin.isEmpty())
+        return {};
+
+    QProcess proc;
+    proc.start(ffmpegBin, {"-hide_banner", "-encoders"});
+    if (!proc.waitForFinished(5000) || proc.exitCode() != 0)
+        return {};
+    const QString encoders = QString::fromUtf8(proc.readAllStandardOutput());
+
+    // 1. NVIDIA NVENC (verify actual driver/GPU presence and launch).
+    if (encoders.contains("h264_nvenc") && QFileInfo::exists("/dev/nvidiactl")) {
+        if (testEncoderLaunch(ffmpegBin, {
+                "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1",
+                "-c:v", "h264_nvenc"
+            })) {
+            return "h264_nvenc";
+        }
+    }
+
+    // 2. VAAPI (Intel / AMD GPU via /dev/dri/renderD*).
+    if (encoders.contains("h264_vaapi")) {
+        const QString dev = findVaapiRenderDevice();
+        if (!dev.isEmpty() && testEncoderLaunch(ffmpegBin, {
+                "-vaapi_device", dev,
+                "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1",
+                "-vf", "format=nv12,hwupload",
+                "-c:v", "h264_vaapi"
+            })) {
+            if (vaapiDeviceOut)
+                *vaapiDeviceOut = dev;
+            return "h264_vaapi";
+        }
+    }
+
+    // 3. Intel Quick Sync Video.
+    if (encoders.contains("h264_qsv")) {
+        if (testEncoderLaunch(ffmpegBin, {
+                "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1",
+                "-c:v", "h264_qsv"
+            })) {
+            return "h264_qsv";
+        }
+    }
+
+    return {};
+}
+
+void Backend::detectFfmpegCapabilities() {
+    m_vidstabAvailable = false;
+    m_hwEncoderName.clear();
+    m_vaapiDevice.clear();
+    if (m_ffmpegBin.isEmpty())
+        return;
+
+    auto &cache = capabilityCache();
+    auto it = cache.constFind(m_ffmpegBin);
+    if (it != cache.constEnd()) {
+        m_vidstabAvailable = it->vidstab;
+        m_hwEncoderName = it->hwEncoder;
+        m_vaapiDevice = it->vaapiDevice;
+        return;
+    }
+
+    CachedCapabilities caps;
+    // Query filters once to detect both vidstabdetect and vidstabtransform.
+    QProcess fProc;
+    fProc.start(m_ffmpegBin, {"-hide_banner", "-filters"});
+    if (fProc.waitForFinished(5000) && fProc.exitCode() == 0) {
+        const QString out = QString::fromUtf8(fProc.readAllStandardOutput());
+        caps.vidstab = out.contains("vidstabdetect") && out.contains("vidstabtransform");
+    }
+
+    caps.hwEncoder = detectHardwareEncoder(m_ffmpegBin, &caps.vaapiDevice);
+    cache.insert(m_ffmpegBin, caps);
+
+    m_vidstabAvailable = caps.vidstab;
+    m_hwEncoderName = caps.hwEncoder;
+    m_vaapiDevice = caps.vaapiDevice;
+}
+
 QString Backend::videoName() const {
     return m_videoPath.isEmpty() ? QString() : QFileInfo(m_videoPath).fileName();
 }
@@ -249,21 +469,134 @@ QString Backend::audioName() const {
     return m_audioPath.isEmpty() ? QString() : QFileInfo(m_audioPath).fileName();
 }
 
+QString Backend::subtitleName() const {
+    return m_subtitlePath.isEmpty() ? QString() : QFileInfo(m_subtitlePath).fileName();
+}
+
 QString Backend::outputName() const {
     return m_outputPath.isEmpty() ? QString() : QFileInfo(m_outputPath).fileName();
 }
 
-double Backend::effectiveDuration() const {
+double Backend::computeTrimmedDuration(const ExportOptions &opts) {
+    if (opts.videoDuration <= 0.0)
+        return 0.0;
+    const double start = std::clamp(opts.videoTrimStart, 0.0, opts.videoDuration);
+    const double end = (opts.videoTrimEnd > start)
+        ? std::min(opts.videoDuration, opts.videoTrimEnd)
+        : opts.videoDuration;
+    return std::max(0.0, end - start);
+}
+
+double Backend::computeEffectiveDuration(const ExportOptions &opts) {
+    const double trimDur = computeTrimmedDuration(opts);
+    if (trimDur <= 0.0)
+        return 0.0;
+
+    const double baseSpeed = std::clamp(opts.playbackSpeed, 0.25, 2.0);
+    double spedDur = trimDur / baseSpeed;
+
+    const QList<SpeedSegment> segs = buildSpeedSegments(opts);
+    if (!segs.isEmpty()) {
+        spedDur = 0.0;
+        for (const SpeedSegment &seg : segs)
+            spedDur += std::max(0.0, seg.end - seg.start) / seg.speed;
+    }
+
+    if (opts.playbackMode == "boomerang")
+        spedDur *= 2.0;
+
+    const double fStart = std::clamp(opts.freezeStartSec, 0.0, 3.0);
+    const double fEnd = std::clamp(opts.freezeEndSec, 0.0, 3.0);
+    return spedDur + fStart + fEnd;
+}
+
+bool Backend::hasVideoEdits(const ExportOptions &opts) {
+    const bool trimmed = opts.videoDuration > 0.1 &&
+        (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
+    if (trimmed || !opts.masks.isEmpty() || opts.enhanceVideo)
+        return true;
+    if (std::abs(opts.playbackSpeed - 1.0) > 0.005)
+        return true;
+    if (opts.speedRampEnabled && !buildSpeedSegments(opts).isEmpty())
+        return true;
+    if (opts.aspectRatio != "original" && !opts.aspectRatio.isEmpty())
+        return true;
+    if (opts.flipHorizontal || (opts.rotateDegrees % 360) != 0)
+        return true;
+    if (opts.videoFadeIn || opts.videoFadeOut)
+        return true;
+    if (opts.colorPreset != "none" && !opts.colorPreset.isEmpty())
+        return true;
+    if (opts.vignette)
+        return true;
+    if (opts.playbackMode == "reverse" || opts.playbackMode == "boomerang")
+        return true;
+    if (opts.freezeStartSec > 0.01 || opts.freezeEndSec > 0.01)
+        return true;
+    if (opts.stabilizeVideo)
+        return true;
+    if (!opts.overlayText.trimmed().isEmpty() || !opts.subtitlePath.trimmed().isEmpty())
+        return true;
+    return false;
+}
+
+bool Backend::losslessVideo() const {
+    return !hasVideoEdits(currentExportOptions({}));
+}
+
+int Backend::activeEditCount() const {
+    int count = 0;
+    if (std::abs(m_playbackSpeed - 1.0) > 0.005) ++count;
+    if (m_speedRampEnabled) ++count;
+    if (m_aspectRatio != "original") ++count;
+    if (m_flipHorizontal) ++count;
+    if (m_rotateDegrees != 0) ++count;
+    if (m_videoFadeIn || m_videoFadeOut) ++count;
+    if (m_colorPreset != "none") ++count;
+    if (m_vignette) ++count;
+    if (m_playbackMode != "normal") ++count;
+    if (m_freezeStartSec > 0.01 || m_freezeEndSec > 0.01) ++count;
+    if (m_stabilizeVideo) ++count;
+    if (!m_overlayText.trimmed().isEmpty()) ++count;
+    if (!m_subtitlePath.trimmed().isEmpty()) ++count;
+    if (m_useHardwareEncode && hwEncoderAvailable()) ++count;
+    return count;
+}
+
+double Backend::trimmedDuration() const {
     if (m_videoDuration <= 0.0)
         return 0.0;
     const double end = m_videoTrimEnd > m_videoTrimStart ? m_videoTrimEnd : m_videoDuration;
     return std::max(0.0, end - m_videoTrimStart);
 }
 
+double Backend::effectiveDuration() const {
+    return computeEffectiveDuration(currentExportOptions({}));
+}
+
 bool Backend::hasVideoTrim() const {
     if (m_videoDuration <= 0.1)
         return false;
     return m_videoTrimStart > 0.05 || (m_videoTrimEnd > 0.0 && m_videoTrimEnd < m_videoDuration - 0.05);
+}
+
+void Backend::clampRampToTrim() {
+    const double dur = trimmedDuration();
+    if (dur <= 0.2) {
+        m_rampStart = 0.0;
+        m_rampEnd = 0.0;
+        return;
+    }
+    const double minSpan = std::min(0.25, dur);
+    if (m_rampEnd <= m_rampStart + 0.05 || m_rampEnd > dur) {
+        if (m_rampStart <= 0.01 && m_rampEnd <= 0.01) {
+            // Initialize to a sensible middle third when enabling speed ramp for the first time.
+            m_rampStart = dur * 0.30;
+            m_rampEnd = std::max(m_rampStart + minSpan, dur * 0.65);
+        }
+        m_rampStart = std::clamp(m_rampStart, 0.0, std::max(0.0, dur - minSpan));
+        m_rampEnd = std::clamp(m_rampEnd, m_rampStart + minSpan, dur);
+    }
 }
 
 void Backend::setVideoTrimStart(double seconds) {
@@ -291,11 +624,13 @@ void Backend::setVideoTrim(double startSeconds, double endSeconds) {
     if (std::abs(s - m_videoTrimStart) < 0.01 && std::abs(e - m_videoTrimEnd) < 0.01)
         return;
 
-    const bool wasTrimmed = hasVideoTrim();
+    const bool wasLossless = losslessVideo();
     m_videoTrimStart = s;
     m_videoTrimEnd = e;
+    clampRampToTrim();
     emit trimChanged();
-    if (wasTrimmed != hasVideoTrim())
+    emit effectiveDurationChanged();
+    if (wasLossless != losslessVideo() || m_speedRampEnabled)
         emit stateChanged();
 }
 
@@ -373,6 +708,293 @@ void Backend::setEnhanceVideo(bool enabled) {
     if (m_enhanceVideo == enabled)
         return;
     m_enhanceVideo = enabled;
+    emit stateChanged();
+}
+
+// --- 10 quick video editing setters ---
+
+void Backend::setPlaybackSpeed(double speed) {
+    const double clamped = std::clamp(speed, 0.25, 2.0);
+    if (std::abs(clamped - m_playbackSpeed) < 0.005)
+        return;
+    m_playbackSpeed = clamped;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setSmoothSlowMo(const QString &mode) {
+    const QString norm = (mode == "blend" || mode == "optical") ? mode : QString("off");
+    if (m_smoothSlowMo == norm)
+        return;
+    m_smoothSlowMo = norm;
+    emit stateChanged();
+}
+
+void Backend::setSpeedRampEnabled(bool enabled) {
+    if (m_speedRampEnabled == enabled)
+        return;
+    m_speedRampEnabled = enabled;
+    if (m_speedRampEnabled)
+        clampRampToTrim();
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setRampStart(double seconds) {
+    setRampRange(seconds, m_rampEnd);
+}
+
+void Backend::setRampEnd(double seconds) {
+    setRampRange(m_rampStart, seconds);
+}
+
+void Backend::setRampRange(double startSeconds, double endSeconds) {
+    const double dur = trimmedDuration();
+    if (dur <= 0.2)
+        return;
+    const double minSpan = std::min(0.25, dur);
+    double s = std::clamp(startSeconds, 0.0, std::max(0.0, dur - minSpan));
+    double e = std::clamp(endSeconds, minSpan, dur);
+    if (e - s < minSpan) {
+        if (std::abs(s - m_rampStart) > std::abs(e - m_rampEnd))
+            s = std::max(0.0, e - minSpan);
+        else
+            e = std::min(dur, s + minSpan);
+    }
+    if (std::abs(s - m_rampStart) < 0.01 && std::abs(e - m_rampEnd) < 0.01)
+        return;
+    m_rampStart = s;
+    m_rampEnd = e;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setRampSpeed(double speed) {
+    const double clamped = std::clamp(speed, 0.25, 0.75);
+    if (std::abs(clamped - m_rampSpeed) < 0.005)
+        return;
+    m_rampSpeed = clamped;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setAspectRatio(const QString &ratio) {
+    static const QStringList valid{"original", "9:16", "4:5", "1:1", "16:9"};
+    const QString norm = valid.contains(ratio) ? ratio : QString("original");
+    if (m_aspectRatio == norm)
+        return;
+    m_aspectRatio = norm;
+    emit stateChanged();
+}
+
+void Backend::setReframeMode(const QString &mode) {
+    const QString norm = (mode == "blur") ? QString("blur") : QString("crop");
+    if (m_reframeMode == norm)
+        return;
+    m_reframeMode = norm;
+    emit stateChanged();
+}
+
+void Backend::setReframeOffset(double offset) {
+    const double clamped = std::clamp(offset, -1.0, 1.0);
+    if (std::abs(clamped - m_reframeOffset) < 0.005)
+        return;
+    m_reframeOffset = clamped;
+    emit stateChanged();
+}
+
+void Backend::setFlipHorizontal(bool enabled) {
+    if (m_flipHorizontal == enabled)
+        return;
+    m_flipHorizontal = enabled;
+    emit stateChanged();
+}
+
+void Backend::setRotateDegrees(int degrees) {
+    int norm = ((degrees % 360) + 360) % 360;
+    if (norm != 0 && norm != 90 && norm != 180 && norm != 270)
+        norm = 0;
+    if (m_rotateDegrees == norm)
+        return;
+    m_rotateDegrees = norm;
+    emit stateChanged();
+}
+
+void Backend::rotateClockwise() {
+    setRotateDegrees((m_rotateDegrees + 90) % 360);
+}
+
+void Backend::setVideoFadeIn(bool enabled) {
+    if (m_videoFadeIn == enabled)
+        return;
+    m_videoFadeIn = enabled;
+    emit stateChanged();
+}
+
+void Backend::setVideoFadeOut(bool enabled) {
+    if (m_videoFadeOut == enabled)
+        return;
+    m_videoFadeOut = enabled;
+    emit stateChanged();
+}
+
+void Backend::setColorPreset(const QString &preset) {
+    static const QStringList valid{"none", "warm", "moody", "vivid", "crisp", "bw"};
+    const QString norm = valid.contains(preset) ? preset : QString("none");
+    if (m_colorPreset == norm)
+        return;
+    m_colorPreset = norm;
+    emit stateChanged();
+}
+
+void Backend::setVignette(bool enabled) {
+    if (m_vignette == enabled)
+        return;
+    m_vignette = enabled;
+    emit stateChanged();
+}
+
+void Backend::setPlaybackMode(const QString &mode) {
+    const QString norm = (mode == "reverse" || mode == "boomerang") ? mode : QString("normal");
+    if (m_playbackMode == norm)
+        return;
+    m_playbackMode = norm;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setFreezeStartSec(double seconds) {
+    const double clamped = std::clamp(seconds, 0.0, 3.0);
+    if (std::abs(clamped - m_freezeStartSec) < 0.01)
+        return;
+    m_freezeStartSec = clamped;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setFreezeEndSec(double seconds) {
+    const double clamped = std::clamp(seconds, 0.0, 3.0);
+    if (std::abs(clamped - m_freezeEndSec) < 0.01)
+        return;
+    m_freezeEndSec = clamped;
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setStabilizeVideo(bool enabled) {
+    if (enabled && !m_vidstabAvailable) {
+        m_stabilizeVideo = false;
+        m_errorText = tr("Video stabilization requires ffmpeg compiled with libvidstab.");
+        emit stateChanged();
+        return;
+    }
+    if (m_stabilizeVideo == enabled)
+        return;
+    m_stabilizeVideo = enabled;
+    if (m_toolsAvailable)
+        m_errorText.clear();
+    emit stateChanged();
+}
+
+void Backend::setOverlayText(const QString &text) {
+    if (m_overlayText == text)
+        return;
+    m_overlayText = text;
+    emit stateChanged();
+}
+
+void Backend::setOverlayPosition(const QString &position) {
+    const QString norm = (position == "top" || position == "center") ? position : QString("bottom");
+    if (m_overlayPosition == norm)
+        return;
+    m_overlayPosition = norm;
+    emit stateChanged();
+}
+
+void Backend::setSubtitlePath(const QString &pathOrUrl) {
+    const QString norm = normalizePath(pathOrUrl);
+    if (norm.isEmpty()) {
+        clearSubtitle();
+        return;
+    }
+    if (!QFileInfo::exists(norm)) {
+        m_errorText = tr("Subtitle file not found: %1").arg(norm);
+        emit stateChanged();
+        return;
+    }
+    const QString absPath = QFileInfo(norm).absoluteFilePath();
+    if (m_subtitlePath == absPath)
+        return;
+    m_subtitlePath = absPath;
+    m_lastSubtitleDir = QFileInfo(absPath).absolutePath();
+    if (m_toolsAvailable)
+        m_errorText.clear();
+    emit stateChanged();
+}
+
+void Backend::pickSubtitle() {
+    if (!m_picker)
+        return;
+    m_picker->openFile(
+        tr("Select Subtitle File"),
+        tr("Subtitle files"),
+        {"*.srt", "*.ass", "*.ssa"},
+        m_lastSubtitleDir,
+        [this](const QString &path, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (!path.isEmpty())
+                setSubtitlePath(path);
+        });
+}
+
+void Backend::clearSubtitle() {
+    if (m_subtitlePath.isEmpty())
+        return;
+    m_subtitlePath.clear();
+    emit stateChanged();
+}
+
+void Backend::setUseHardwareEncode(bool enabled) {
+    if (enabled && !hwEncoderAvailable()) {
+        m_useHardwareEncode = false;
+        emit stateChanged();
+        return;
+    }
+    if (m_useHardwareEncode == enabled)
+        return;
+    m_useHardwareEncode = enabled;
+    emit stateChanged();
+}
+
+void Backend::resetVideoEdits() {
+    m_playbackSpeed = 1.0;
+    m_smoothSlowMo = "off";
+    m_speedRampEnabled = false;
+    m_rampStart = 0.0;
+    m_rampEnd = 0.0;
+    m_rampSpeed = 0.5;
+    m_aspectRatio = "original";
+    m_reframeMode = "crop";
+    m_reframeOffset = 0.0;
+    m_flipHorizontal = false;
+    m_rotateDegrees = 0;
+    m_videoFadeIn = false;
+    m_videoFadeOut = false;
+    m_colorPreset = "none";
+    m_vignette = false;
+    m_playbackMode = "normal";
+    m_freezeStartSec = 0.0;
+    m_freezeEndSec = 0.0;
+    m_stabilizeVideo = false;
+    m_overlayText.clear();
+    m_overlayPosition = "bottom";
+    m_subtitlePath.clear();
+    m_useHardwareEncode = false;
+    emit effectiveDurationChanged();
     emit stateChanged();
 }
 
@@ -736,6 +1358,10 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
 
     m_videoTrimStart = 0.0;
     m_videoTrimEnd = m_videoDuration;
+    m_rampStart = 0.0;
+    m_rampEnd = 0.0;
+    if (m_speedRampEnabled)
+        clampRampToTrim();
     m_masks.clear();
     m_maskUndoStack.clear();
     m_maskRedoStack.clear();
@@ -746,6 +1372,7 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
 
     generateThumbnail(m_videoPath);
     emit trimChanged();
+    emit effectiveDurationChanged();
     emit masksChanged();
     emit stateChanged();
     return true;
@@ -852,14 +1479,94 @@ QString Backend::defaultOutputPath(const QString &videoPath) {
     return fi.absolutePath() + "/" + fi.completeBaseName() + "_dubbed.mp4";
 }
 
-QString Backend::buildVideoFilterChain(const ExportOptions &opts) {
+QString Backend::escapeFilterValue(const QString &value) {
+    // Escapes a file path or value placed inside single quotes in FFmpeg filter options
+    // (subtitles='...', vidstabtransform=input='...').
+    QString out;
+    out.reserve(value.size() + 16);
+    for (const QChar c : value) {
+        if (c == '\\')
+            out += "\\\\\\\\";
+        else if (c == '\'')
+            out += "'\\\\\\''";
+        else if (c == ':')
+            out += "\\:";
+        else if (c == '[')
+            out += "\\[";
+        else if (c == ']')
+            out += "\\]";
+        else
+            out += c;
+    }
+    return out;
+}
+
+QString Backend::escapeDrawtextText(const QString &text) {
+    // Escapes text placed inside drawtext=text='...' (colon, backslash, apostrophe, percent).
+    QString out;
+    out.reserve(text.size() + 16);
+    for (const QChar c : text) {
+        if (c == '\\')
+            out += "\\\\\\\\";
+        else if (c == '\'')
+            out += "'\\\\\\''";
+        else if (c == ':')
+            out += "\\:";
+        else if (c == '%')
+            out += "\\%";
+        else if (c == '\n')
+            out += "\\n";
+        else
+            out += c;
+    }
+    return out;
+}
+
+QString Backend::buildAtempoChain(double speed) {
+    const double clamped = std::clamp(speed, 0.25, 2.0);
+    if (std::abs(clamped - 1.0) < 0.005)
+        return {};
     QStringList filters;
+    double rem = clamped;
+    while (rem < 0.5 - 1e-6) {
+        filters << "atempo=0.5";
+        rem /= 0.5;
+    }
+    while (rem > 2.0 + 1e-6) {
+        filters << "atempo=2.0";
+        rem /= 2.0;
+    }
+    filters << QString("atempo=%1").arg(rem, 0, 'f', 4);
+    return filters.join(',');
+}
+
+QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString &inLabel,
+                                       const QString &outLabel, bool *isComplexOut,
+                                       bool includeVaapiUpload) {
+    QStringList graphSegments;
+    QStringList linear;
+    QString cur = inLabel;
+    bool isComplex = false;
+
+    const auto flushLinear = [&](const QString &nextLabel) {
+        if (!linear.isEmpty()) {
+            graphSegments << QString("%1%2%3").arg(cur, linear.join(','), nextLabel);
+            linear.clear();
+            cur = nextLabel;
+        }
+    };
 
     const bool trimmed = opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
 
-    // Apply delogo masks at original resolution before any upscaling so coordinates stay exact.
+    // 1. Stabilization pass 2 (after trim, before delogo/geometry).
+    if (opts.stabilizeVideo && !opts.vidstabTrfPath.isEmpty()) {
+        linear << QString("vidstabtransform=input='%1':smoothing=10:zoom=2")
+                      .arg(escapeFilterValue(opts.vidstabTrfPath));
+    }
+
+    // 2. Delogo masks at original coordinates before any transform or upscale.
     for (const MaskBox &raw : opts.masks) {
         const MaskBox box = clampMaskToVideo(raw, opts.videoWidth, opts.videoHeight);
         QString filter = QString("delogo=x=%1:y=%2:w=%3:h=%4").arg(box.x).arg(box.y).arg(box.w).arg(box.h);
@@ -872,37 +1579,284 @@ QString Backend::buildVideoFilterChain(const ExportOptions &opts) {
                           .arg(relStart, 0, 'f', 3)
                           .arg(std::max(relStart + 0.05, relEnd), 0, 'f', 3);
         }
-        filters << filter;
+        linear << filter;
     }
 
+    // 3. Flip / Rotate.
+    if (opts.flipHorizontal)
+        linear << "hflip";
+    const int rot = ((opts.rotateDegrees % 360) + 360) % 360;
+    if (rot == 90)
+        linear << "transpose=1";
+    else if (rot == 180)
+        linear << "hflip,vflip";
+    else if (rot == 270)
+        linear << "transpose=2";
+
+    // 4. Aspect ratio / Reframe (Crop & Fill or Blur Background).
+    double arNum = 0.0, arDen = 0.0;
+    if (parseAspectRatio(opts.aspectRatio, &arNum, &arDen)) {
+        const double targetAR = arNum / arDen;
+        const int effW = (rot == 90 || rot == 270) ? opts.videoHeight : opts.videoWidth;
+        const int effH = (rot == 90 || rot == 270) ? opts.videoWidth : opts.videoHeight;
+
+        if (opts.reframeMode == "blur") {
+            isComplex = true;
+            flushLinear("[vpre_ar]");
+
+            int outW = 1080, outH = 1920;
+            if (effW > 0 && effH > 0) {
+                const double srcAR = static_cast<double>(effW) / static_cast<double>(effH);
+                if (srcAR > targetAR) {
+                    outW = makeEven(effW);
+                    outH = makeEven(static_cast<int>(std::lround(outW / targetAR)));
+                } else {
+                    outH = makeEven(effH);
+                    outW = makeEven(static_cast<int>(std::lround(outH * targetAR)));
+                }
+            } else {
+                if (opts.aspectRatio == "9:16") { outW = 1080; outH = 1920; }
+                else if (opts.aspectRatio == "4:5") { outW = 1080; outH = 1350; }
+                else if (opts.aspectRatio == "1:1") { outW = 1080; outH = 1080; }
+                else { outW = 1920; outH = 1080; }
+            }
+
+            graphSegments << QString("%1split=2[vbg0][vfg0]").arg(cur);
+            graphSegments << QString("[vbg0]scale=%1:%2:force_original_aspect_ratio=increase,"
+                                     "crop=%1:%2,gblur=sigma=24,setsar=1[vbg]")
+                                 .arg(outW).arg(outH);
+            graphSegments << QString("[vfg0]scale=%1:%2:force_original_aspect_ratio=decrease,"
+                                     "setsar=1[vfg]")
+                                 .arg(outW).arg(outH);
+            graphSegments << "[vbg][vfg]overlay=(W-w)/2:(H-h)/2[var]";
+            cur = "[var]";
+        } else {
+            const double offset = std::clamp(opts.reframeOffset, -1.0, 1.0);
+            if (effW > 0 && effH > 0) {
+                const double srcAR = static_cast<double>(effW) / static_cast<double>(effH);
+                int cropW = effW, cropH = effH, cropX = 0, cropY = 0;
+                if (srcAR > targetAR) {
+                    cropH = makeEven(effH);
+                    cropW = std::min(effW, makeEven(static_cast<int>(std::lround(cropH * targetAR))));
+                    const int maxX = std::max(0, effW - cropW);
+                    cropX = std::clamp(static_cast<int>(std::lround(maxX * (offset + 1.0) * 0.5)), 0, maxX);
+                    cropY = std::max(0, (effH - cropH) / 2);
+                } else {
+                    cropW = makeEven(effW);
+                    cropH = std::min(effH, makeEven(static_cast<int>(std::lround(cropW / targetAR))));
+                    const int maxY = std::max(0, effH - cropH);
+                    cropX = std::max(0, (effW - cropW) / 2);
+                    cropY = std::clamp(static_cast<int>(std::lround(maxY * (offset + 1.0) * 0.5)), 0, maxY);
+                }
+                linear << QString("crop=w=%1:h=%2:x=%3:y=%4,setsar=1")
+                              .arg(cropW).arg(cropH).arg(cropX).arg(cropY);
+            } else {
+                // Expression fallback when video dimensions aren't supplied.
+                const double factor = (offset + 1.0) * 0.5;
+                linear << QString("crop=w='if(gt(iw/ih,%1/%2),trunc(ih*%1/%2/2)*2,trunc(iw/2)*2)':"
+                                  "h='if(gt(iw/ih,%1/%2),trunc(ih/2)*2,trunc(iw*%2/%1/2)*2)':"
+                                  "x='(iw-ow)*%3':y='(ih-oh)*%3',setsar=1")
+                              .arg(arNum, 0, 'f', 0)
+                              .arg(arDen, 0, 'f', 0)
+                              .arg(factor, 0, 'f', 3);
+            }
+        }
+    }
+
+    // 5. Enhance / 1080p.
     if (opts.enhanceVideo) {
-        filters << "hqdn3d=1.5:1.5:6:6";
-        // Scale short edge up to at least 1080p with Lanczos while keeping even dimensions.
-        filters << "scale=w='if(gt(ih,iw),max(iw,1080),-2)':h='if(gt(ih,iw),-2,max(ih,1080))':flags=lanczos";
-        filters << "unsharp=5:5:0.7:5:5:0.0";
-        filters << "eq=contrast=1.04:saturation=1.06:brightness=0.01";
+        linear << "hqdn3d=1.5:1.5:6:6";
+        linear << "scale=w='if(gt(ih,iw),max(iw,1080),-2)':h='if(gt(ih,iw),-2,max(ih,1080))':flags=lanczos";
+        linear << "unsharp=5:5:0.7:5:5:0.0";
+        linear << "eq=contrast=1.04:saturation=1.06:brightness=0.01";
     }
 
-    return filters.join(',');
+    // 6. Speed / Slow-Mo / Smooth-Interp / 1-Segment Speed Ramp.
+    const double baseSpeed = std::clamp(opts.playbackSpeed, 0.25, 2.0);
+    const QList<SpeedSegment> rampSegs = buildSpeedSegments(opts);
+    const bool useBlend = (opts.smoothSlowMo == "blend");
+    const bool useOptical = (opts.smoothSlowMo == "optical");
+
+    if (rampSegs.size() >= 2) {
+        isComplex = true;
+        flushLinear("[vpre_spd]");
+
+        QStringList splitLabels;
+        for (int i = 0; i < rampSegs.size(); ++i)
+            splitLabels << QString("[vs%1]").arg(i);
+        graphSegments << QString("%1split=%2%3").arg(cur).arg(rampSegs.size()).arg(splitLabels.join(""));
+
+        const bool anySmooth = useBlend || useOptical;
+        QStringList concatInputs;
+        for (int i = 0; i < rampSegs.size(); ++i) {
+            const SpeedSegment &seg = rampSegs.at(i);
+            QStringList segFilters;
+            segFilters << QString("trim=start=%1:end=%2")
+                              .arg(seg.start, 0, 'f', 3)
+                              .arg(seg.end, 0, 'f', 3);
+            if (std::abs(seg.speed - 1.0) > 0.005)
+                segFilters << QString("setpts=(PTS-STARTPTS)/%1").arg(seg.speed, 0, 'f', 4);
+            else
+                segFilters << "setpts=PTS-STARTPTS";
+
+            if (anySmooth) {
+                if (seg.speed < 0.99) {
+                    if (useOptical)
+                        segFilters << "minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:vsbmc=1" << "fps=60";
+                    else
+                        segFilters << "framerate=fps=60" << "fps=60";
+                } else {
+                    segFilters << "fps=60";
+                }
+            }
+            const QString outSeg = QString("[vr%1]").arg(i);
+            graphSegments << QString("%1%2%3").arg(splitLabels.at(i), segFilters.join(','), outSeg);
+            concatInputs << outSeg;
+        }
+        graphSegments << QString("%1concat=n=%2:v=1:a=0[vspd]")
+                             .arg(concatInputs.join("")).arg(rampSegs.size());
+        cur = "[vspd]";
+    } else {
+        const double spd = (rampSegs.size() == 1) ? rampSegs.first().speed : baseSpeed;
+        if (std::abs(spd - 1.0) > 0.005) {
+            linear << QString("setpts=PTS/%1").arg(spd, 0, 'f', 4);
+            if (spd < 0.99) {
+                // Normalize frame rate with fps=60 right after interpolation so downstream tpad/concat keep exact duration.
+                if (useOptical)
+                    linear << "minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:vsbmc=1" << "fps=60";
+                else if (useBlend)
+                    linear << "framerate=fps=60" << "fps=60";
+            }
+        }
+    }
+
+    // 7. Reverse / Boomerang.
+    if (opts.playbackMode == "reverse") {
+        linear << "reverse";
+    } else if (opts.playbackMode == "boomerang") {
+        isComplex = true;
+        flushLinear("[vpre_bm]");
+        graphSegments << QString("%1split=2[vbmf][vbmr0]").arg(cur);
+        graphSegments << "[vbmr0]reverse[vbmr]";
+        graphSegments << "[vbmf][vbmr]concat=n=2:v=1:a=0[vbm]";
+        cur = "[vbm]";
+    }
+
+    // 8. Freeze Frame Hold (tpad).
+    const double fStart = std::clamp(opts.freezeStartSec, 0.0, 3.0);
+    const double fEnd = std::clamp(opts.freezeEndSec, 0.0, 3.0);
+    if (fStart > 0.01 || fEnd > 0.01) {
+        QStringList tpadParts;
+        if (fStart > 0.01)
+            tpadParts << QString("start_duration=%1:start_mode=clone").arg(fStart, 0, 'f', 3);
+        if (fEnd > 0.01)
+            tpadParts << QString("stop_duration=%1:stop_mode=clone").arg(fEnd, 0, 'f', 3);
+        linear << ("tpad=" + tpadParts.join(':'));
+    }
+
+    // 9. Color Preset / Vignette.
+    const QString colorF = colorPresetFilter(opts.colorPreset);
+    if (!colorF.isEmpty())
+        linear << colorF;
+    if (opts.vignette)
+        linear << "vignette=PI/4";
+
+    // 10. Video Fade In / Out (using final post-speed/boomerang/freeze duration).
+    const double finalDur = computeEffectiveDuration(opts);
+    if (opts.videoFadeIn && finalDur > 0.5) {
+        const double fadeDur = std::min(0.4, finalDur * 0.25);
+        linear << QString("fade=t=in:st=0:d=%1").arg(fadeDur, 0, 'f', 3);
+    }
+    if (opts.videoFadeOut && finalDur > 0.8) {
+        const double fadeDur = std::min(0.5, finalDur * 0.15);
+        const double fadeStart = std::max(0.0, finalDur - fadeDur);
+        linear << QString("fade=t=out:st=%1:d=%2")
+                      .arg(fadeStart, 0, 'f', 3)
+                      .arg(fadeDur, 0, 'f', 3);
+    }
+
+    // 11. Quick Text Overlay & Subtitle Burn-In.
+    const QString textTrimmed = opts.overlayText.trimmed();
+    if (!textTrimmed.isEmpty()) {
+        QString yExpr = "h-text_h-h*0.08";
+        if (opts.overlayPosition == "top")
+            yExpr = "h*0.08";
+        else if (opts.overlayPosition == "center")
+            yExpr = "(h-text_h)/2";
+        linear << QString("drawtext=text='%1':font='Sans Bold':fontsize=max(24\\,h/22):"
+                          "fontcolor=white:borderw=2:bordercolor=black@0.85:"
+                          "box=1:boxcolor=black@0.45:boxborderw=10:x=(w-text_w)/2:y=%2")
+                      .arg(escapeDrawtextText(textTrimmed), yExpr);
+    }
+    if (!opts.subtitlePath.trimmed().isEmpty()) {
+        linear << QString("subtitles='%1'").arg(escapeFilterValue(opts.subtitlePath.trimmed()));
+    }
+
+    // 12. VAAPI surface upload when hardware VAAPI encoding is active.
+    if (includeVaapiUpload)
+        linear << "format=nv12" << "hwupload";
+
+    if (isComplexOut)
+        *isComplexOut = isComplex;
+
+    if (!isComplex)
+        return linear.join(',');
+
+    if (!linear.isEmpty()) {
+        flushLinear(outLabel);
+    } else if (cur != outLabel) {
+        graphSegments << QString("%1null%2").arg(cur, outLabel);
+    }
+    return graphSegments.join(';');
+}
+
+QString Backend::buildVideoFilterChain(const ExportOptions &opts) {
+    bool isComplex = false;
+    return buildVideoFilterGraph(opts, "[0:v:0]", "[vout]", &isComplex, false);
+}
+
+QStringList Backend::buildVidstabPass1Args(const ExportOptions &opts, const QString &trfPath) {
+    const bool trimmed = opts.videoDuration > 0.1 &&
+        (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
+    const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
+    const double trimDur = computeTrimmedDuration(opts);
+
+    QStringList args{"-v", "error", "-y"};
+    if (trimmed) {
+        if (trimStart > 0.01)
+            args << "-ss" << QString::number(trimStart, 'f', 3);
+        if (trimDur > 0.05)
+            args << "-t" << QString::number(trimDur, 'f', 3);
+    }
+    args << "-i" << opts.videoPath
+         << "-vf" << QString("vidstabdetect=shakiness=5:accuracy=15:result='%1'").arg(escapeFilterValue(trfPath))
+         << "-f" << "null" << "-";
+    return args;
 }
 
 QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     const bool trimmed = opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
-    const double trimEnd = (trimmed && opts.videoTrimEnd > trimStart)
-        ? std::min(opts.videoDuration, opts.videoTrimEnd)
-        : opts.videoDuration;
-    const double outDuration = std::max(0.0, trimEnd - trimStart);
+    const double trimDur = computeTrimmedDuration(opts);
+    const double finalDur = computeEffectiveDuration(opts);
+
+    const bool needVideoEncode = hasVideoEdits(opts);
+    const bool useHw = needVideoEncode && opts.useHardwareEncode && !opts.hwEncoder.isEmpty();
+    const bool useVaapi = useHw && (opts.hwEncoder == "h264_vaapi");
 
     QStringList args{"-v", "error", "-y"};
+    if (useVaapi) {
+        const QString dev = opts.vaapiDevice.isEmpty() ? QString("/dev/dri/renderD128") : opts.vaapiDevice;
+        args << "-vaapi_device" << dev;
+    }
 
-    // Input 0: target video (optionally trimmed).
+    // Input 0: target video (optionally trimmed at source timestamps).
     if (trimmed) {
         if (trimStart > 0.01)
             args << "-ss" << QString::number(trimStart, 'f', 3);
-        if (outDuration > 0.05)
-            args << "-t" << QString::number(outDuration, 'f', 3);
+        if (trimDur > 0.05)
+            args << "-t" << QString::number(trimDur, 'f', 3);
     }
     args << "-i" << opts.videoPath;
 
@@ -916,20 +1870,21 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     if (!opts.isolatedVocalsPath.isEmpty())
         args << "-i" << opts.isolatedVocalsPath;
 
-    const QString vf = buildVideoFilterChain(opts);
-    const bool needVideoEncode = trimmed || !vf.isEmpty();
+    bool isComplexVideo = false;
+    const QString videoGraph = buildVideoFilterGraph(opts, "[0:v:0]", "[vout]", &isComplexVideo, useVaapi);
 
     const bool mixOriginal = opts.originalVolume > 0.001 &&
                              (opts.videoHasAudio || !opts.isolatedVocalsPath.isEmpty());
 
+    // Build post-mix / replacement audio filters using post-edit finalDur so fades match the true ending.
     QStringList postAudioFilters;
-    if (opts.fadeIn && outDuration > 0.5) {
-        const double fadeDur = std::min(0.4, outDuration * 0.25);
+    if (opts.fadeIn && finalDur > 0.5) {
+        const double fadeDur = std::min(0.4, finalDur * 0.25);
         postAudioFilters << QString("afade=t=in:st=0:d=%1").arg(fadeDur, 0, 'f', 3);
     }
-    if (opts.fadeOut && outDuration > 0.8) {
-        const double fadeDur = std::min(0.5, outDuration * 0.15);
-        const double fadeStart = std::max(0.0, outDuration - fadeDur);
+    if (opts.fadeOut && finalDur > 0.8) {
+        const double fadeDur = std::min(0.5, finalDur * 0.15);
+        const double fadeStart = std::max(0.0, finalDur - fadeDur);
         postAudioFilters << QString("afade=t=out:st=%1:d=%2")
                                 .arg(fadeStart, 0, 'f', 3)
                                 .arg(fadeDur, 0, 'f', 3);
@@ -937,20 +1892,123 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     if (opts.normalizeLoudness)
         postAudioFilters << "loudnorm=I=-14:TP=-1.5:LRA=11";
 
-    if (mixOriginal) {
-        const QString origRef = opts.isolatedVocalsPath.isEmpty() ? QString("0:a:0") : QString("2:a:0");
-        QString fc = QString("[%1]aresample=async=1:first_pts=0,volume=%2[orig];"
-                             "[1:a:0]volume=%3[newa];"
-                             "[orig][newa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0")
-                         .arg(origRef)
-                         .arg(opts.originalVolume, 0, 'f', 3)
-                         .arg(opts.newAudioVolume, 0, 'f', 3);
-        if (!postAudioFilters.isEmpty())
-            fc += "," + postAudioFilters.join(',');
-        fc += "[aout]";
+    // Build original audio filtergraph fragment (syncing speed, ramp, reverse, boomerang, freeze).
+    const auto buildOrigAudioGraph = [&](const QString &origInLabel) -> QStringList {
+        QStringList segs;
+        QStringList aLinear;
+        QString aCur = origInLabel;
+        aLinear << "aresample=async=1:first_pts=0";
 
-        args << "-filter_complex" << fc;
+        const auto flushA = [&](const QString &nextLbl) {
+            if (!aLinear.isEmpty()) {
+                segs << QString("%1%2%3").arg(aCur, aLinear.join(','), nextLbl);
+                aLinear.clear();
+                aCur = nextLbl;
+            }
+        };
+
+        const QList<SpeedSegment> rampSegs = buildSpeedSegments(opts);
+        const double baseSpeed = std::clamp(opts.playbackSpeed, 0.25, 2.0);
+
+        if (rampSegs.size() >= 2) {
+            flushA("[apre_spd]");
+            QStringList splitLbls;
+            for (int i = 0; i < rampSegs.size(); ++i)
+                splitLbls << QString("[as%1]").arg(i);
+            segs << QString("%1asplit=%2%3").arg(aCur).arg(rampSegs.size()).arg(splitLbls.join(""));
+
+            QStringList concatIns;
+            for (int i = 0; i < rampSegs.size(); ++i) {
+                const SpeedSegment &seg = rampSegs.at(i);
+                QStringList sf;
+                sf << QString("atrim=start=%1:end=%2")
+                          .arg(seg.start, 0, 'f', 3)
+                          .arg(seg.end, 0, 'f', 3);
+                sf << "asetpts=PTS-STARTPTS";
+                const QString tempo = buildAtempoChain(seg.speed);
+                if (!tempo.isEmpty())
+                    sf << tempo << "asetpts=PTS-STARTPTS";
+                sf << "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+                const QString outLbl = QString("[ar%1]").arg(i);
+                segs << QString("%1%2%3").arg(splitLbls.at(i), sf.join(','), outLbl);
+                concatIns << outLbl;
+            }
+            segs << QString("%1concat=n=%2:v=0:a=1,aresample=44100[aspd]").arg(concatIns.join("")).arg(rampSegs.size());
+            aCur = "[aspd]";
+        } else {
+            const double spd = (rampSegs.size() == 1) ? rampSegs.first().speed : baseSpeed;
+            const QString tempo = buildAtempoChain(spd);
+            if (!tempo.isEmpty())
+                aLinear << tempo;
+        }
+
+        if (opts.playbackMode == "reverse") {
+            aLinear << "areverse";
+        } else if (opts.playbackMode == "boomerang") {
+            flushA("[apre_bm]");
+            segs << QString("%1asplit=2[abmf][abmr0]").arg(aCur);
+            segs << "[abmr0]areverse[abmr]";
+            segs << "[abmf][abmr]concat=n=2:v=0:a=1[abm]";
+            aCur = "[abm]";
+        }
+
+        const double fStart = std::clamp(opts.freezeStartSec, 0.0, 3.0);
+        const double fEnd = std::clamp(opts.freezeEndSec, 0.0, 3.0);
+        if (fStart > 0.01) {
+            const int delayMs = static_cast<int>(std::lround(fStart * 1000.0));
+            aLinear << QString("adelay=%1:all=1").arg(delayMs);
+        }
+        if (fEnd > 0.01)
+            aLinear << QString("apad=pad_dur=%1").arg(fEnd, 0, 'f', 3);
+
+        aLinear << QString("volume=%1").arg(opts.originalVolume, 0, 'f', 3);
+        flushA("[orig]");
+        return segs;
+    };
+
+    if (isComplexVideo) {
+        QStringList fcParts;
+        fcParts << videoGraph;
+
+        if (mixOriginal) {
+            const QString origRef = opts.isolatedVocalsPath.isEmpty() ? QString("[0:a:0]") : QString("[2:a:0]");
+            fcParts << buildOrigAudioGraph(origRef);
+            fcParts << QString("[1:a:0]volume=%1[newa]").arg(opts.newAudioVolume, 0, 'f', 3);
+            QString mixExpr = "[orig][newa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0";
+            if (!postAudioFilters.isEmpty())
+                mixExpr += "," + postAudioFilters.join(',');
+            mixExpr += "[aout]";
+            fcParts << mixExpr;
+            args << "-filter_complex" << fcParts.join(';');
+            args << "-map" << "[vout]" << "-map" << "[aout]";
+        } else {
+            QStringList af;
+            if (std::abs(opts.newAudioVolume - 1.0) > 0.005)
+                af << QString("volume=%1").arg(opts.newAudioVolume, 0, 'f', 3);
+            af << postAudioFilters;
+            if (!af.isEmpty()) {
+                fcParts << QString("[1:a:0]%1[aout]").arg(af.join(','));
+                args << "-filter_complex" << fcParts.join(';');
+                args << "-map" << "[vout]" << "-map" << "[aout]";
+            } else {
+                args << "-filter_complex" << fcParts.join(';');
+                args << "-map" << "[vout]" << "-map" << "1:a:0";
+            }
+        }
+    } else if (mixOriginal) {
+        const QString origRef = opts.isolatedVocalsPath.isEmpty() ? QString("[0:a:0]") : QString("[2:a:0]");
+        QStringList fcParts = buildOrigAudioGraph(origRef);
+        fcParts << QString("[1:a:0]volume=%1[newa]").arg(opts.newAudioVolume, 0, 'f', 3);
+        QString mixExpr = "[orig][newa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0";
+        if (!postAudioFilters.isEmpty())
+            mixExpr += "," + postAudioFilters.join(',');
+        mixExpr += "[aout]";
+        fcParts << mixExpr;
+
+        args << "-filter_complex" << fcParts.join(';');
         args << "-map" << "0:v:0" << "-map" << "[aout]";
+        if (!videoGraph.isEmpty())
+            args << "-vf" << videoGraph;
     } else {
         args << "-map" << "0:v:0" << "-map" << "1:a:0";
         QStringList af;
@@ -959,19 +2017,25 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
         af << postAudioFilters;
         if (!af.isEmpty())
             args << "-af" << af.join(',');
+        if (!videoGraph.isEmpty())
+            args << "-vf" << videoGraph;
     }
 
-    if (!vf.isEmpty())
-        args << "-vf" << vf;
-
-    if (needVideoEncode)
-        args << "-c:v" << "libx264" << "-preset" << "medium" << "-crf" << "18" << "-pix_fmt" << "yuv420p";
-    else
+    if (needVideoEncode) {
+        if (useVaapi) {
+            args << "-c:v" << "h264_vaapi" << "-qp" << "20";
+        } else if (useHw && opts.hwEncoder == "h264_nvenc") {
+            args << "-c:v" << "h264_nvenc" << "-preset" << "p4" << "-cq" << "20" << "-pix_fmt" << "yuv420p";
+        } else if (useHw && opts.hwEncoder == "h264_qsv") {
+            args << "-c:v" << "h264_qsv" << "-preset" << "medium" << "-global_quality" << "20" << "-pix_fmt" << "nv12";
+        } else {
+            args << "-c:v" << "libx264" << "-preset" << "medium" << "-crf" << "18" << "-pix_fmt" << "yuv420p";
+        }
+    } else {
         args << "-c:v" << "copy";
+    }
 
     args << "-c:a" << "aac" << "-b:a" << "192k";
-    if (trimmed && outDuration > 0.05)
-        args << "-t" << QString::number(outDuration, 'f', 3);
     args << "-shortest" << "-movflags" << "+faststart";
     args << opts.tempOutputPath;
     return args;
@@ -1036,12 +2100,16 @@ void Backend::cancelDownload() {
     emit stateChanged();
 }
 
-ExportOptions Backend::currentExportOptions(const QString &tempOutputPath, const QString &isolatedVocalsPath) const {
+ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
+                                            const QString &isolatedVocalsPath,
+                                            const QString &vidstabTrfPath,
+                                            bool allowHardwareEncode) const {
     ExportOptions opts;
     opts.videoPath = m_videoPath;
     opts.audioPath = m_audioPath;
     opts.tempOutputPath = tempOutputPath;
     opts.isolatedVocalsPath = isolatedVocalsPath;
+    opts.vidstabTrfPath = vidstabTrfPath;
     opts.videoWidth = m_videoWidth;
     opts.videoHeight = m_videoHeight;
     opts.videoDuration = m_videoDuration;
@@ -1056,6 +2124,41 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath, const
     opts.normalizeLoudness = m_normalizeLoudness;
     opts.enhanceVideo = m_enhanceVideo;
     opts.masks = m_masks;
+
+    opts.playbackSpeed = m_playbackSpeed;
+    opts.smoothSlowMo = m_smoothSlowMo;
+    opts.speedRampEnabled = m_speedRampEnabled;
+    opts.rampStart = m_rampStart;
+    opts.rampEnd = m_rampEnd;
+    opts.rampSpeed = m_rampSpeed;
+
+    opts.aspectRatio = m_aspectRatio;
+    opts.reframeMode = m_reframeMode;
+    opts.reframeOffset = m_reframeOffset;
+
+    opts.flipHorizontal = m_flipHorizontal;
+    opts.rotateDegrees = m_rotateDegrees;
+
+    opts.videoFadeIn = m_videoFadeIn;
+    opts.videoFadeOut = m_videoFadeOut;
+
+    opts.colorPreset = m_colorPreset;
+    opts.vignette = m_vignette;
+
+    opts.playbackMode = m_playbackMode;
+
+    opts.freezeStartSec = m_freezeStartSec;
+    opts.freezeEndSec = m_freezeEndSec;
+
+    opts.stabilizeVideo = m_stabilizeVideo;
+
+    opts.overlayText = m_overlayText;
+    opts.overlayPosition = m_overlayPosition;
+    opts.subtitlePath = m_subtitlePath;
+
+    opts.useHardwareEncode = allowHardwareEncode && m_useHardwareEncode && !m_hwEncoderName.isEmpty();
+    opts.hwEncoder = opts.useHardwareEncode ? m_hwEncoderName : QString();
+    opts.vaapiDevice = opts.useHardwareEncode ? m_vaapiDevice : QString();
     return opts;
 }
 
@@ -1081,10 +2184,13 @@ QString Backend::findIsolatedVocalsWav(const QString &stemsDir) {
 void Backend::finishExportFailure(const QString &message) {
     m_exporting = false;
     m_exportStage = ExportStage::Idle;
+    m_tryingHardwareEncode = false;
     if (!m_pendingTempPath.isEmpty())
         QFile::remove(m_pendingTempPath);
     m_pendingTempPath.clear();
     m_pendingDestPath.clear();
+    m_pendingTrfPath.clear();
+    m_pendingVocalsPath.clear();
     m_exportWorkDir.reset();
     m_errorText = message;
     m_statusText.clear();
@@ -1115,15 +2221,56 @@ void Backend::startVocalSeparationStage() {
     m_exportProcess.start(m_vocalSeparatorBin, args);
 }
 
-void Backend::startFinalMuxStage(const QString &isolatedVocalsPath) {
+void Backend::startFinalMuxStage(const QString &isolatedVocalsPath, bool allowHardwareEncode) {
     m_exportStage = ExportStage::MuxingFinal;
-    m_statusText = !isolatedVocalsPath.isEmpty()
-        ? tr("Mixing isolated speech with new audio…")
-        : (losslessVideo() ? tr("Swapping audio…") : tr("Rendering video & audio…"));
+    const ExportOptions opts = currentExportOptions(m_pendingTempPath, isolatedVocalsPath,
+                                                    m_pendingTrfPath, allowHardwareEncode);
+    m_tryingHardwareEncode = opts.useHardwareEncode && hasVideoEdits(opts);
+
+    if (!isolatedVocalsPath.isEmpty())
+        m_statusText = tr("Mixing isolated speech with new audio…");
+    else if (m_stabilizeVideo)
+        m_statusText = tr("Stabilizing and rendering video (pass 2/2)…");
+    else if (losslessVideo())
+        m_statusText = tr("Swapping audio…");
+    else if (m_tryingHardwareEncode)
+        m_statusText = tr("Rendering video with GPU (%1)…").arg(opts.hwEncoder);
+    else
+        m_statusText = tr("Rendering video & audio…");
     emit stateChanged();
 
-    const ExportOptions opts = currentExportOptions(m_pendingTempPath, isolatedVocalsPath);
     m_exportProcess.start(m_ffmpegBin, buildFfmpegArgs(opts));
+}
+
+void Backend::startAudioPrepOrFinalMux() {
+    const bool runAiVocals = m_isolateVocals && m_videoHasAudio && m_originalVolume > 0.001;
+    if (runAiVocals) {
+        if (!m_exportWorkDir) {
+            m_exportWorkDir = std::make_unique<QTemporaryDir>();
+            if (!m_exportWorkDir->isValid()) {
+                finishExportFailure(tr("Could not create temporary directory for vocal isolation."));
+                return;
+            }
+        }
+        m_exportStage = ExportStage::ExtractingOriginalAudio;
+        m_statusText = tr("Extracting original audio…");
+        emit stateChanged();
+
+        QStringList extractArgs{"-v", "error", "-y"};
+        if (hasVideoTrim()) {
+            if (m_videoTrimStart > 0.01)
+                extractArgs << "-ss" << QString::number(m_videoTrimStart, 'f', 3);
+            if (trimmedDuration() > 0.05)
+                extractArgs << "-t" << QString::number(trimmedDuration(), 'f', 3);
+        }
+        extractArgs << "-i" << m_videoPath
+                    << "-vn" << "-acodec" << "pcm_s16le" << "-ar" << "44100" << "-ac" << "2"
+                    << m_exportWorkDir->filePath("orig.wav");
+        m_exportProcess.start(m_ffmpegBin, extractArgs);
+        return;
+    }
+
+    startFinalMuxStage({}, true);
 }
 
 void Backend::startExport(const QString &destinationPath) {
@@ -1132,6 +2279,12 @@ void Backend::startExport(const QString &destinationPath) {
 
     if (m_isolateVocals && !vocalSeparatorAvailable()) {
         m_errorText = tr("AI vocal isolation requires demucs or audio-separator. Install with: uv tool install demucs");
+        emit stateChanged();
+        return;
+    }
+
+    if (m_stabilizeVideo && !m_vidstabAvailable) {
+        m_errorText = tr("Video stabilization requires ffmpeg compiled with libvidstab.");
         emit stateChanged();
         return;
     }
@@ -1151,35 +2304,29 @@ void Backend::startExport(const QString &destinationPath) {
 
     m_pendingDestPath = absDest;
     m_pendingTempPath = tempPath;
+    m_pendingTrfPath.clear();
+    m_pendingVocalsPath.clear();
+    m_tryingHardwareEncode = false;
     m_exporting = true;
     m_errorText.clear();
 
-    const bool runAiVocals = m_isolateVocals && m_videoHasAudio && m_originalVolume > 0.001;
-    if (runAiVocals) {
+    if (m_stabilizeVideo) {
         m_exportWorkDir = std::make_unique<QTemporaryDir>();
         if (!m_exportWorkDir->isValid()) {
-            finishExportFailure(tr("Could not create temporary directory for vocal isolation."));
+            finishExportFailure(tr("Could not create temporary directory for video stabilization."));
             return;
         }
-        m_exportStage = ExportStage::ExtractingOriginalAudio;
-        m_statusText = tr("Extracting original audio…");
+        m_pendingTrfPath = m_exportWorkDir->filePath("transforms.trf");
+        m_exportStage = ExportStage::StabilizingPass1;
+        m_statusText = tr("Analyzing camera motion (pass 1/2)…");
         emit stateChanged();
 
-        QStringList extractArgs{"-v", "error", "-y"};
-        if (hasVideoTrim()) {
-            if (m_videoTrimStart > 0.01)
-                extractArgs << "-ss" << QString::number(m_videoTrimStart, 'f', 3);
-            if (effectiveDuration() > 0.05)
-                extractArgs << "-t" << QString::number(effectiveDuration(), 'f', 3);
-        }
-        extractArgs << "-i" << m_videoPath
-                    << "-vn" << "-acodec" << "pcm_s16le" << "-ar" << "44100" << "-ac" << "2"
-                    << m_exportWorkDir->filePath("orig.wav");
-        m_exportProcess.start(m_ffmpegBin, extractArgs);
+        const ExportOptions pass1Opts = currentExportOptions(m_pendingTempPath);
+        m_exportProcess.start(m_ffmpegBin, buildVidstabPass1Args(pass1Opts, m_pendingTrfPath));
         return;
     }
 
-    startFinalMuxStage({});
+    startAudioPrepOrFinalMux();
 }
 
 void Backend::exportDefault() {
@@ -1218,6 +2365,11 @@ bool Backend::exportToSync(const QString &destinationPath, QString *errorOut) {
         return false;
     }
 
+    if (m_stabilizeVideo && !m_vidstabAvailable) {
+        if (errorOut) *errorOut = tr("Video stabilization requires ffmpeg compiled with libvidstab.");
+        return false;
+    }
+
     const QFileInfo destInfo(destinationPath);
     const QString absDest = destInfo.absoluteFilePath();
     if (absDest == m_videoPath || absDest == m_audioPath) {
@@ -1230,6 +2382,21 @@ bool Backend::exportToSync(const QString &destinationPath, QString *errorOut) {
                              QUuid::createUuid().toString(QUuid::Id128).left(10) + "." + suffix;
 
     QTemporaryDir workDir;
+    QString vidstabTrfPath;
+    if (m_stabilizeVideo) {
+        if (!workDir.isValid()) {
+            if (errorOut) *errorOut = tr("Could not create temporary directory for video stabilization.");
+            return false;
+        }
+        vidstabTrfPath = workDir.filePath("transforms.trf");
+        QProcess pStab;
+        pStab.start(m_ffmpegBin, buildVidstabPass1Args(currentExportOptions(tempPath), vidstabTrfPath));
+        if (!pStab.waitForFinished(240000) || pStab.exitCode() != 0 || !QFileInfo::exists(vidstabTrfPath)) {
+            if (errorOut) *errorOut = QString::fromUtf8(pStab.readAllStandardError()).trimmed();
+            return false;
+        }
+    }
+
     QString isolatedVocalsPath;
     if (m_isolateVocals && m_videoHasAudio && m_originalVolume > 0.001) {
         const QString origWav = workDir.filePath("orig.wav");
@@ -1240,8 +2407,8 @@ bool Backend::exportToSync(const QString &destinationPath, QString *errorOut) {
         if (hasVideoTrim()) {
             if (m_videoTrimStart > 0.01)
                 extractArgs << "-ss" << QString::number(m_videoTrimStart, 'f', 3);
-            if (effectiveDuration() > 0.05)
-                extractArgs << "-t" << QString::number(effectiveDuration(), 'f', 3);
+            if (trimmedDuration() > 0.05)
+                extractArgs << "-t" << QString::number(trimmedDuration(), 'f', 3);
         }
         extractArgs << "-i" << m_videoPath
                     << "-vn" << "-acodec" << "pcm_s16le" << "-ar" << "44100" << "-ac" << "2"
@@ -1274,9 +2441,25 @@ bool Backend::exportToSync(const QString &destinationPath, QString *errorOut) {
         }
     }
 
+    const ExportOptions hwOpts = currentExportOptions(tempPath, isolatedVocalsPath, vidstabTrfPath, true);
     QProcess proc;
-    proc.start(m_ffmpegBin, buildFfmpegArgs(currentExportOptions(tempPath, isolatedVocalsPath)));
-    if (!proc.waitForFinished(240000) || proc.exitCode() != 0 || !QFileInfo::exists(tempPath)) {
+    proc.start(m_ffmpegBin, buildFfmpegArgs(hwOpts));
+    bool ok = proc.waitForFinished(240000) && proc.exitCode() == 0 && QFileInfo::exists(tempPath);
+
+    // Graceful fallback to libx264 if hardware encoding failed.
+    if (!ok && hwOpts.useHardwareEncode && hasVideoEdits(hwOpts)) {
+        QFile::remove(tempPath);
+        const ExportOptions swOpts = currentExportOptions(tempPath, isolatedVocalsPath, vidstabTrfPath, false);
+        QProcess swProc;
+        swProc.start(m_ffmpegBin, buildFfmpegArgs(swOpts));
+        ok = swProc.waitForFinished(240000) && swProc.exitCode() == 0 && QFileInfo::exists(tempPath);
+        if (!ok) {
+            QFile::remove(tempPath);
+            if (errorOut)
+                *errorOut = QString::fromUtf8(swProc.readAllStandardError()).trimmed();
+            return false;
+        }
+    } else if (!ok) {
         QFile::remove(tempPath);
         if (errorOut)
             *errorOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
@@ -1344,12 +2527,37 @@ void Backend::clearAll() {
     m_maskUndoStack.clear();
     m_maskRedoStack.clear();
 
+    m_playbackSpeed = 1.0;
+    m_smoothSlowMo = "off";
+    m_speedRampEnabled = false;
+    m_rampStart = 0.0;
+    m_rampEnd = 0.0;
+    m_rampSpeed = 0.5;
+    m_aspectRatio = "original";
+    m_reframeMode = "crop";
+    m_reframeOffset = 0.0;
+    m_flipHorizontal = false;
+    m_rotateDegrees = 0;
+    m_videoFadeIn = false;
+    m_videoFadeOut = false;
+    m_colorPreset = "none";
+    m_vignette = false;
+    m_playbackMode = "normal";
+    m_freezeStartSec = 0.0;
+    m_freezeEndSec = 0.0;
+    m_stabilizeVideo = false;
+    m_overlayText.clear();
+    m_overlayPosition = "bottom";
+    m_subtitlePath.clear();
+    m_useHardwareEncode = false;
+
     m_outputPath.clear();
     m_statusText.clear();
     if (m_toolsAvailable)
         m_errorText.clear();
 
     emit trimChanged();
+    emit effectiveDurationChanged();
     emit waveformChanged();
     emit masksChanged();
     emit audioStartChanged();
