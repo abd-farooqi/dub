@@ -782,8 +782,8 @@ private slots:
 
         {
             EditRecipes recipes(jsonPath);
-            // 7 built-in starter recipes present by default
-            QCOMPARE(recipes.recipes().size(), 7);
+            // 8 built-in starter recipes present by default (including Hook + Beat Drop 3:4)
+            QCOMPARE(recipes.recipes().size(), 8);
             QCOMPARE(recipes.userRecipeCount(), 0);
             QVERIFY(recipes.recipes().at(0).toMap().value("builtIn").toBool());
             // Built-in recipes are read-only and cannot be deleted
@@ -819,14 +819,14 @@ private slots:
             const QString savedId = recipes.saveFromBackend("Warm Portrait", &backend);
             QVERIFY(!savedId.isEmpty());
             QCOMPARE(recipes.userRecipeCount(), 1);
-            QCOMPARE(recipes.recipes().size(), 8);
+            QCOMPARE(recipes.recipes().size(), 9);
             QVERIFY(QFileInfo::exists(jsonPath));
         }
 
         // Reload from disk and verify custom recipe persisted and applies cleanly
         EditRecipes reloaded(jsonPath);
         QCOMPARE(reloaded.userRecipeCount(), 1);
-        QCOMPARE(reloaded.recipes().size(), 8);
+        QCOMPARE(reloaded.recipes().size(), 9);
 
         QString customId;
         for (const QVariant &v : reloaded.recipes()) {
@@ -855,7 +855,7 @@ private slots:
 
         QVERIFY(reloaded.deleteRecipe(customId));
         QCOMPARE(reloaded.userRecipeCount(), 0);
-        QCOMPARE(reloaded.recipes().size(), 7);
+        QCOMPARE(reloaded.recipes().size(), 8);
     }
 
     void previewCacheRenderAndInvalidation() {
@@ -1942,14 +1942,83 @@ private slots:
         backend.setBeatsPerCut(0);
         QCOMPARE(backend.beatsPerCut(), 1);
 
-        // Verify built-in interactive demo project loads offline with 4 photos + audio + ready to export.
+        // Verify built-in interactive Hook + Beat-Drop demo project loads offline with 6 photos + audio + PNG overlays.
         QVERIFY(backend.loadDemoProject());
-        QCOMPARE(backend.clipCount(), 4);
+        QCOMPARE(backend.clipCount(), 6);
         QVERIFY(backend.hasPhotos());
         QVERIFY(backend.hasAudio());
         QVERIFY(backend.canExport());
+        QVERIFY(backend.hookEnabled());
+        QCOMPARE(backend.aspectRatio(), QString("3:4"));
+        QCOMPARE(backend.colorPreset(), QString("phonk"));
+        QCOMPARE(backend.overlayTiming(), QString("hook"));
+        QVERIFY(!backend.hookImagePath().isEmpty());
+        QVERIFY(!backend.emblemPath().isEmpty());
         QCOMPARE(backend.clipTransition(), QString("flash"));
         QCOMPARE(backend.photoMotion(), QString("zoom_punch"));
+
+        // Verify uniform drop pacing preserves Hook Clip #0 duration when hookEnabled is true.
+        const double hookBefore = backend.clips().first().toMap().value("duration").toDouble();
+        backend.applyUniformPhotoDuration(0.45);
+        QCOMPARE(backend.clips().first().toMap().value("duration").toDouble(), hookBefore);
+        QCOMPARE(backend.clips().at(1).toMap().value("duration").toDouble(), 0.45);
+    }
+
+    void hookBeatDropFilterGraphAndRealExport() {
+        ExportOptions opts;
+        opts.videoPath = "/tmp/p1.jpg";
+        opts.clipPaths = {"/tmp/p1.jpg", "/tmp/p2.jpg", "/tmp/p3.jpg"};
+        opts.clipDurations = {2.77, 0.62, 0.62};
+        opts.clipIsImage = {true, true, true};
+        opts.clipHasAudio = {false, false, false};
+        opts.videoWidth = 720;
+        opts.videoHeight = 960;
+        opts.videoDuration = 4.01;
+        opts.hookEnabled = true;
+        opts.beatDropSec = 2.77;
+        opts.aspectRatio = "3:4";
+        opts.colorPreset = "phonk";
+        opts.vignette = true;
+        opts.photoMotion = "zoom_punch";
+        opts.clipTransition = "flash";
+        opts.overlayText = "ECHOES OF TIME";
+        opts.overlayPosition = "center";
+        opts.overlayStyle = "bold";
+        opts.overlayTiming = "hook";
+        opts.hookImagePath = "/tmp/flag.png";
+        opts.emblemPath = "/tmp/crest.png";
+        opts.emblemOpacity = 0.75;
+        opts.emblemTiming = "drop";
+        opts.tempOutputPath = "/tmp/out.mp4";
+
+        const QStringList args = Backend::buildFfmpegArgs(opts);
+        QVERIFY(args.contains("/tmp/flag.png"));
+        QVERIFY(args.contains("/tmp/crest.png"));
+        const int fcIdx = args.indexOf("-filter_complex");
+        QVERIFY(fcIdx >= 0 && fcIdx + 1 < args.size());
+        const QString fc = args.at(fcIdx + 1);
+        QVERIFY(fc.contains("unsharp=7:7:1.35"));
+        QVERIFY(fc.contains("enable='lt(t,2.770)'"));
+        QVERIFY(fc.contains("enable='gte(t,2.770)'"));
+        QVERIFY(fc.contains("colorchannelmixer=aa=0.750"));
+        QVERIFY(fc.contains("[vhookimg]"));
+        QVERIFY(fc.contains("[vembimg]"));
+
+        // Verify real FFmpeg end-to-end render of the Hook + Beat-Drop demo project.
+        Backend backend;
+        QVERIFY(backend.loadDemoProject());
+        QTemporaryDir outDir;
+        QVERIFY(outDir.isValid());
+        const QString outMp4 = outDir.filePath("hook_drop_test.mp4");
+        QString err;
+        QVERIFY2(backend.exportToSync(outMp4, &err), qPrintable(err));
+        QVERIFY(QFileInfo::exists(outMp4));
+        QVERIFY(QFileInfo(outMp4).size() > 10000);
+        const MediaProbe probed = Backend::probeFile(QStandardPaths::findExecutable("ffprobe"), outMp4);
+        QVERIFY(probed.ok);
+        QCOMPARE(probed.width, 720);
+        QCOMPARE(probed.height, 960);
+        QVERIFY(probed.hasAudio);
     }
 
 private:

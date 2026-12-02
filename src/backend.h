@@ -80,6 +80,8 @@ struct EditSnapshot {
     double transitionDuration = 0.30;
     QString photoMotion = "none";
     double defaultPhotoDuration = 1.5;
+    bool hookEnabled = false;
+    double beatDropSec = 2.5;
     QString transitionSfx = "none";
     QString transitionSfxPath;
     double sfxVolume = 0.75;
@@ -138,6 +140,14 @@ struct EditSnapshot {
     QString overlayPosition = "bottom";
     QString overlayStyle = "pill";
     QString overlaySize = "medium";
+    QString overlayTiming = "full";
+    QString hookImagePath;
+    double hookImageScale = 0.28;
+    double hookImageY = 0.66;
+    QString emblemPath;
+    double emblemOpacity = 0.78;
+    double emblemScale = 0.34;
+    QString emblemTiming = "drop";
     QString subtitlePath;
 
     double originalVolume = 0.0;
@@ -168,6 +178,8 @@ struct ExportOptions {
     QString clipTransition = "cut"; // "cut", "crossfade", "flash", "fadeblack", "zoom", "whip_left", "whip_right", "glitch"
     double transitionDuration = 0.30;
     QString photoMotion = "none";   // "none", "ken_burns", "zoom_punch", "alternating_pan"
+    bool hookEnabled = false;
+    double beatDropSec = 2.5;
     QString transitionSfx = "none"; // "none", "whoosh", "bass_drop", "flash_pop", "shutter", "riser", "custom"
     QString transitionSfxPath;
     double sfxVolume = 0.75;
@@ -255,11 +267,19 @@ struct ExportOptions {
     // 8. 2-pass video stabilization
     bool stabilizeVideo = false;
 
-    // 9. Quick text overlay & subtitle burn-in
+    // 9. Quick text overlay, PNG hook/emblem overlays & subtitle burn-in
     QString overlayText;
     QString overlayPosition = "bottom"; // "top", "center", "bottom"
     QString overlayStyle = "pill";      // "pill", "bold", "neon", "minimal", "cinema"
     QString overlaySize = "medium";     // "small", "medium", "large"
+    QString overlayTiming = "full";     // "full", "hook", "drop"
+    QString hookImagePath;
+    double hookImageScale = 0.28;       // 0.10..0.60 of canvas width
+    double hookImageY = 0.66;           // 0.10..0.90 normalized center Y
+    QString emblemPath;
+    double emblemOpacity = 0.78;        // 0.10..1.0
+    double emblemScale = 0.34;          // 0.10..0.75 of canvas width
+    QString emblemTiming = "drop";      // "drop", "full", "hook"
     QString subtitlePath;
 
     // 10. Hardware-accelerated encode & export format / 2-pass target MB
@@ -298,6 +318,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString clipTransition READ clipTransition WRITE setClipTransition NOTIFY stateChanged)
     Q_PROPERTY(double transitionDuration READ transitionDuration WRITE setTransitionDuration NOTIFY stateChanged)
     Q_PROPERTY(QString photoMotion READ photoMotion WRITE setPhotoMotion NOTIFY stateChanged)
+    Q_PROPERTY(bool hookEnabled READ hookEnabled WRITE setHookEnabled NOTIFY stateChanged)
+    Q_PROPERTY(double beatDropSec READ beatDropSec WRITE setBeatDropSec NOTIFY stateChanged)
     Q_PROPERTY(QString transitionSfx READ transitionSfx WRITE setTransitionSfx NOTIFY stateChanged)
     Q_PROPERTY(QString transitionSfxPath READ transitionSfxPath WRITE setTransitionSfxPath NOTIFY stateChanged)
     Q_PROPERTY(QString transitionSfxName READ transitionSfxName NOTIFY stateChanged)
@@ -413,6 +435,18 @@ class Backend : public QObject {
     Q_PROPERTY(QString overlayPosition READ overlayPosition WRITE setOverlayPosition NOTIFY stateChanged)
     Q_PROPERTY(QString overlayStyle READ overlayStyle WRITE setOverlayStyle NOTIFY stateChanged)
     Q_PROPERTY(QString overlaySize READ overlaySize WRITE setOverlaySize NOTIFY stateChanged)
+    Q_PROPERTY(QString overlayTiming READ overlayTiming WRITE setOverlayTiming NOTIFY stateChanged)
+    Q_PROPERTY(QString hookImagePath READ hookImagePath WRITE setHookImagePath NOTIFY stateChanged)
+    Q_PROPERTY(QUrl hookImageUrl READ hookImageUrl NOTIFY stateChanged)
+    Q_PROPERTY(QString hookImageName READ hookImageName NOTIFY stateChanged)
+    Q_PROPERTY(double hookImageScale READ hookImageScale WRITE setHookImageScale NOTIFY stateChanged)
+    Q_PROPERTY(double hookImageY READ hookImageY WRITE setHookImageY NOTIFY stateChanged)
+    Q_PROPERTY(QString emblemPath READ emblemPath WRITE setEmblemPath NOTIFY stateChanged)
+    Q_PROPERTY(QUrl emblemUrl READ emblemUrl NOTIFY stateChanged)
+    Q_PROPERTY(QString emblemName READ emblemName NOTIFY stateChanged)
+    Q_PROPERTY(double emblemOpacity READ emblemOpacity WRITE setEmblemOpacity NOTIFY stateChanged)
+    Q_PROPERTY(double emblemScale READ emblemScale WRITE setEmblemScale NOTIFY stateChanged)
+    Q_PROPERTY(QString emblemTiming READ emblemTiming WRITE setEmblemTiming NOTIFY stateChanged)
     Q_PROPERTY(QString subtitlePath READ subtitlePath WRITE setSubtitlePath NOTIFY stateChanged)
     Q_PROPERTY(QString subtitleName READ subtitleName NOTIFY stateChanged)
 
@@ -480,6 +514,12 @@ public:
     void setTransitionDuration(double seconds);
     QString photoMotion() const { return m_photoMotion; }
     void setPhotoMotion(const QString &motion);
+    bool hookEnabled() const { return m_hookEnabled; }
+    void setHookEnabled(bool enabled);
+    double beatDropSec() const { return m_beatDropSec; }
+    void setBeatDropSec(double seconds);
+    Q_INVOKABLE void setBeatDropAtPlayhead(double playheadSec);
+    Q_INVOKABLE void pickHookEditPhotos();
     QString transitionSfx() const { return m_transitionSfx; }
     void setTransitionSfx(const QString &sfx);
     QString transitionSfxPath() const { return m_transitionSfxPath; }
@@ -686,6 +726,33 @@ public:
     void setOverlayStyle(const QString &style);
     QString overlaySize() const { return m_overlaySize; }
     void setOverlaySize(const QString &size);
+    QString overlayTiming() const { return m_overlayTiming; }
+    void setOverlayTiming(const QString &timing);
+
+    QString hookImagePath() const { return m_hookImagePath; }
+    void setHookImagePath(const QString &pathOrUrl);
+    QUrl hookImageUrl() const { return m_hookImagePath.isEmpty() ? QUrl() : QUrl::fromLocalFile(m_hookImagePath); }
+    QString hookImageName() const;
+    double hookImageScale() const { return m_hookImageScale; }
+    void setHookImageScale(double scale);
+    double hookImageY() const { return m_hookImageY; }
+    void setHookImageY(double yNorm);
+    Q_INVOKABLE void pickHookImage();
+    Q_INVOKABLE void clearHookImage();
+
+    QString emblemPath() const { return m_emblemPath; }
+    void setEmblemPath(const QString &pathOrUrl);
+    QUrl emblemUrl() const { return m_emblemPath.isEmpty() ? QUrl() : QUrl::fromLocalFile(m_emblemPath); }
+    QString emblemName() const;
+    double emblemOpacity() const { return m_emblemOpacity; }
+    void setEmblemOpacity(double opacity);
+    double emblemScale() const { return m_emblemScale; }
+    void setEmblemScale(double scale);
+    QString emblemTiming() const { return m_emblemTiming; }
+    void setEmblemTiming(const QString &timing);
+    Q_INVOKABLE void pickEmblemImage();
+    Q_INVOKABLE void clearEmblemImage();
+
     QString subtitlePath() const { return m_subtitlePath; }
     void setSubtitlePath(const QString &pathOrUrl);
     QString subtitleName() const;
@@ -821,7 +888,9 @@ public:
     static QString buildVideoFilterGraph(const ExportOptions &opts, const QString &inLabel,
                                          const QString &outLabel, bool *isComplexOut = nullptr,
                                          bool includeVaapiUpload = false,
-                                         bool includeTemporalFilters = true);
+                                         bool includeTemporalFilters = true,
+                                         int hookImageInputIdx = -1,
+                                         int emblemInputIdx = -1);
     static QStringList buildVidstabPass1Args(const ExportOptions &opts, const QString &trfPath);
     static QStringList buildFfmpegArgs(const ExportOptions &opts);
     static QStringList buildGifArgs(const ExportOptions &opts);
@@ -936,6 +1005,8 @@ private:
     double m_transitionDuration = 0.30;
     QString m_photoMotion = "none";
     double m_defaultPhotoDuration = 1.5;
+    bool m_hookEnabled = false;
+    double m_beatDropSec = 2.5;
     QString m_transitionSfx = "none";
     QString m_transitionSfxPath;
     double m_sfxVolume = 0.75;
@@ -1043,6 +1114,14 @@ private:
     QString m_overlayPosition = "bottom";
     QString m_overlayStyle = "pill";
     QString m_overlaySize = "medium";
+    QString m_overlayTiming = "full";
+    QString m_hookImagePath;
+    double m_hookImageScale = 0.28;
+    double m_hookImageY = 0.66;
+    QString m_emblemPath;
+    double m_emblemOpacity = 0.78;
+    double m_emblemScale = 0.34;
+    QString m_emblemTiming = "drop";
     QString m_subtitlePath;
 
     bool m_useHardwareEncode = false;

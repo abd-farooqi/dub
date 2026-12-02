@@ -72,6 +72,10 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("transitionDuration", 0.30);
     s.insert("photoMotion", QString("none"));
     s.insert("defaultPhotoDuration", 1.5);
+    s.insert("hookEnabled", false);
+    s.insert("beatDropSec", 2.5);
+    s.insert("overlayTiming", QString("full"));
+    s.insert("emblemTiming", QString("drop"));
     s.insert("transitionSfx", QString("none"));
     s.insert("sfxVolume", 0.75);
     return s;
@@ -84,7 +88,7 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     const QString smooth = raw.value("smoothSlowMo", "off").toString();
     s.insert("smoothSlowMo", (smooth == "blend" || smooth == "optical") ? smooth : QString("off"));
 
-    static const QStringList validAspects{"original", "9:16", "4:5", "1:1", "16:9"};
+    static const QStringList validAspects{"original", "9:16", "3:4", "4:5", "1:1", "16:9"};
     const QString ar = raw.value("aspectRatio", "original").toString();
     s.insert("aspectRatio", validAspects.contains(ar) ? ar : QString("original"));
 
@@ -99,7 +103,7 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     s.insert("rotateDegrees", rot);
 
     static const QStringList validColors{
-        "none", "warm", "moody", "vivid", "crisp", "bw",
+        "none", "phonk", "warm", "moody", "vivid", "crisp", "bw",
         "teal_orange", "vintage", "cyberpunk", "noir", "sepia", "pastel", "golden"
     };
     const QString col = raw.value("colorPreset", "none").toString();
@@ -164,6 +168,12 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     const QString pmot = raw.value("photoMotion", "none").toString();
     s.insert("photoMotion", Backend::isValidPhotoMotion(pmot) ? pmot : QString("none"));
     s.insert("defaultPhotoDuration", std::clamp(raw.value("defaultPhotoDuration", 1.5).toDouble(), 0.15, 15.0));
+    s.insert("hookEnabled", raw.value("hookEnabled", false).toBool());
+    s.insert("beatDropSec", std::clamp(raw.value("beatDropSec", 2.5).toDouble(), 0.5, 15.0));
+    const QString ot = raw.value("overlayTiming", "full").toString();
+    s.insert("overlayTiming", (ot == "hook" || ot == "drop") ? ot : QString("full"));
+    const QString et = raw.value("emblemTiming", "drop").toString();
+    s.insert("emblemTiming", (et == "full" || et == "hook") ? et : QString("drop"));
 
     const QString tsfx = raw.value("transitionSfx", "none").toString();
     s.insert("transitionSfx", (Backend::isValidSfxType(tsfx) && tsfx != "custom") ? tsfx : QString("none"));
@@ -189,7 +199,8 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
     }
 
     const QString col = s.value("colorPreset", "none").toString();
-    if (col == "warm") parts << tr("Warm");
+    if (col == "phonk") parts << tr("Edit HDR");
+    else if (col == "warm") parts << tr("Warm");
     else if (col == "moody") parts << tr("Moody");
     else if (col == "vivid") parts << tr("Vivid");
     else if (col == "crisp") parts << tr("Crisp");
@@ -308,6 +319,22 @@ QVariantList EditRecipes::builtInRecipes() const {
         item.insert("settings", settings);
         return item;
     };
+
+    list.append(makeBuiltIn("builtin-hook-beat-drop", tr("Hook + Beat Drop (3:4)"), {
+        {"aspectRatio", QString("3:4")},
+        {"reframeMode", QString("crop")},
+        {"hookEnabled", true},
+        {"beatDropSec", 2.5},
+        {"overlayTiming", QString("hook")},
+        {"emblemTiming", QString("drop")},
+        {"clipTransition", QString("flash")},
+        {"transitionDuration", 0.18},
+        {"photoMotion", QString("zoom_punch")},
+        {"defaultPhotoDuration", 0.62},
+        {"colorPreset", QString("phonk")},
+        {"vignette", true},
+        {"normalizeLoudness", true}
+    }));
 
     list.append(makeBuiltIn("builtin-clean-reel", tr("Clean Reel (9:16)"), {
         {"aspectRatio", QString("9:16")},
@@ -445,6 +472,10 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("transitionDuration", backend->transitionDuration());
     settings.insert("photoMotion", backend->photoMotion());
     settings.insert("defaultPhotoDuration", backend->defaultPhotoDuration());
+    settings.insert("hookEnabled", backend->hookEnabled());
+    settings.insert("beatDropSec", backend->beatDropSec());
+    settings.insert("overlayTiming", backend->overlayTiming());
+    settings.insert("emblemTiming", backend->emblemTiming());
     settings.insert("transitionSfx", backend->transitionSfx());
     settings.insert("sfxVolume", backend->sfxVolume());
     settings = sanitizeSettings(settings);
@@ -501,6 +532,8 @@ QString EditRecipes::findRecipeId(const QString &nameOrId) const {
     }
 
     const QString lower = needle.toLower();
+    if (lower == "hook + beat drop (3:4)" || lower == "hook-beat-drop" || lower == "phonk-edit")
+        return "builtin-hook-beat-drop";
     if (lower == "clean reel (9:16)" || lower == "clean-reel")
         return "builtin-clean-reel";
     if (lower == "moody slow-mo" || lower == "moody-slowmo")
@@ -594,6 +627,11 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
     backend->setClipTransition(foundSettings.value("clipTransition", "cut").toString());
     backend->setTransitionDuration(foundSettings.value("transitionDuration", 0.30).toDouble());
     backend->setPhotoMotion(foundSettings.value("photoMotion", "none").toString());
+    backend->setHookEnabled(foundSettings.value("hookEnabled", false).toBool());
+    if (foundSettings.value("hookEnabled", false).toBool())
+        backend->setBeatDropSec(foundSettings.value("beatDropSec", 2.5).toDouble());
+    backend->setOverlayTiming(foundSettings.value("overlayTiming", "full").toString());
+    backend->setEmblemTiming(foundSettings.value("emblemTiming", "drop").toString());
     const double photoDur = foundSettings.value("defaultPhotoDuration", 1.5).toDouble();
     if (backend->hasPhotos() && std::abs(photoDur - 1.5) > 0.01)
         backend->applyUniformPhotoDuration(photoDur);

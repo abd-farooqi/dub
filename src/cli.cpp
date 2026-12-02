@@ -42,6 +42,23 @@ struct ParsedCliOptions {
     bool overlayStyleSet = false;
     QString overlaySizeArg;
     bool overlaySizeSet = false;
+    QString overlayTimingArg;
+    bool overlayTimingSet = false;
+    QString hookImageArg;
+    double hookImageScale = 0.28;
+    bool hookImageScaleSet = false;
+    double hookImageY = 0.66;
+    bool hookImageYSet = false;
+    QString emblemArg;
+    double emblemOpacity = 0.78;
+    bool emblemOpacitySet = false;
+    double emblemScale = 0.34;
+    bool emblemScaleSet = false;
+    QString emblemTimingArg;
+    bool emblemTimingSet = false;
+    bool hookMode = false;
+    double beatDropSec = 2.5;
+    bool beatDropSet = false;
     QString subtitleArg;
     QString lutArg;
     QString fxArg;
@@ -168,6 +185,7 @@ void printUsage(FILE *stream) {
         "  Video edits & Photo Montages:\n"
         "    --clip FILE              Append extra clip or photo to stitch (repeatable)\n"
         "    --photo-dur 0.15..15     Duration per photo in seconds (default 1.5)\n"
+        "    --hook [--beat-drop SEC] Hold photo #1 as Hook intro until beat drop, then cut on beats\n"
         "    --beat-sync              Auto-sync photo durations to audio beats\n"
         "    --transition cut|crossfade|flash|fadeblack|zoom|whip_left|whip_right|glitch\n"
         "    --transition-dur 0.15..0.6  Transition duration in seconds (default 0.3)\n"
@@ -184,12 +202,12 @@ void printUsage(FILE *stream) {
         "    --smooth off|blend|optical  Smooth slow-mo interpolation\n"
         "    --ramp-start TIME --ramp-end TIME [--ramp-speed 0.25..0.75]\n"
         "                             1-segment beat-drop slow-mo ramp\n"
-        "    --aspect original|9:16|4:5|1:1|16:9\n"
+        "    --aspect original|9:16|3:4|4:5|1:1|16:9\n"
         "    --reframe crop|blur [--reframe-offset -1..1]\n"
         "    --flip                   Mirror horizontally\n"
         "    --rotate 0|90|180|270    Rotate clockwise\n"
         "    --video-fade-in / --video-fade-out\n"
-        "    --color none|warm|moody|vivid|crisp|bw|teal_orange|vintage|cyberpunk|noir|sepia|pastel|golden\n"
+        "    --color none|phonk|warm|moody|vivid|crisp|bw|teal_orange|vintage|cyberpunk|noir|sepia|pastel|golden\n"
         "    --brightness -0.5..0.5   Custom brightness adjustment\n"
         "    --contrast -0.5..0.5     Custom contrast adjustment\n"
         "    --saturation -1..1       Custom saturation adjustment\n"
@@ -209,7 +227,10 @@ void printUsage(FILE *stream) {
         "    --reverse / --boomerang  Reverse or forward+reverse boomerang\n"
         "    --freeze-start 0..3 --freeze-end 0..3\n"
         "    --stabilize              2-pass camera stabilization (vidstab)\n"
-        "    --text TEXT [--text-pos top|center|bottom] [--text-style pill|bold|neon|minimal|cinema] [--text-size small|medium|large]\n"
+        "    --text TEXT [--text-pos top|center|bottom] [--text-style pill|bold|neon|minimal|cinema] [--text-size small|medium|large] [--text-timing full|hook|drop]\n"
+        "    --hook-image FILE        Transparent PNG flag/sticker shown during Hook\n"
+        "    --emblem FILE [--emblem-opacity 0.1..1] [--emblem-scale 0.1..0.75] [--emblem-timing drop|full|hook]\n"
+        "                             Centered PNG emblem/watermark shown during Drop\n"
         "    --subtitles FILE         Burn .srt or .ass subtitles\n"
         "    --hw-encode              Use GPU H.264 encoder with libx264 fallback\n"
         "  Output:\n"
@@ -242,6 +263,8 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--trim-end") { o.trimEndArg = nextVal(); }
         else if (a == "--clip") { o.extraClips << nextVal(); }
         else if (a == "--photo-dur") { o.photoDur = nextVal().toDouble(); o.photoDurSet = true; }
+        else if (a == "--hook") { o.hookMode = true; }
+        else if (a == "--beat-drop") { o.beatDropSec = nextVal().toDouble(); o.beatDropSet = true; o.hookMode = true; }
         else if (a == "--beat-sync") { o.beatSync = true; }
         else if (a == "--transition") { o.transitionArg = nextVal(); o.transitionSet = true; }
         else if (a == "--transition-dur") { o.transitionDur = nextVal().toDouble(); o.transitionDurSet = true; }
@@ -293,6 +316,14 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--text-pos") { o.overlayPosArg = nextVal(); o.overlayPosSet = true; }
         else if (a == "--text-style") { o.overlayStyleArg = nextVal(); o.overlayStyleSet = true; }
         else if (a == "--text-size") { o.overlaySizeArg = nextVal(); o.overlaySizeSet = true; }
+        else if (a == "--text-timing") { o.overlayTimingArg = nextVal(); o.overlayTimingSet = true; }
+        else if (a == "--hook-image") { o.hookImageArg = nextVal(); }
+        else if (a == "--hook-image-scale") { o.hookImageScale = nextVal().toDouble(); o.hookImageScaleSet = true; }
+        else if (a == "--hook-image-y") { o.hookImageY = nextVal().toDouble(); o.hookImageYSet = true; }
+        else if (a == "--emblem") { o.emblemArg = nextVal(); }
+        else if (a == "--emblem-opacity") { o.emblemOpacity = nextVal().toDouble(); o.emblemOpacitySet = true; }
+        else if (a == "--emblem-scale") { o.emblemScale = nextVal().toDouble(); o.emblemScaleSet = true; }
+        else if (a == "--emblem-timing") { o.emblemTimingArg = nextVal(); o.emblemTimingSet = true; }
         else if (a == "--subtitles") { o.subtitleArg = nextVal(); }
         else if (a == "--hw-encode") { o.hwEncode = true; }
         else if (a == "--fade-in") { o.fadeIn = true; }
@@ -352,6 +383,10 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
         }
     }
 
+    if (o.hookMode)
+        backend.setHookEnabled(true);
+    if (o.beatDropSet)
+        backend.setBeatDropSec(o.beatDropSec);
     if (o.photoDurSet)
         backend.applyUniformPhotoDuration(o.photoDur);
     if (o.transitionSet)
@@ -568,6 +603,32 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
             backend.setOverlayStyle(o.overlayStyleArg);
         if (o.overlaySizeSet)
             backend.setOverlaySize(o.overlaySizeArg);
+        if (o.overlayTimingSet)
+            backend.setOverlayTiming(o.overlayTimingArg);
+    }
+    if (!o.hookImageArg.isEmpty()) {
+        backend.setHookImagePath(o.hookImageArg);
+        if (backend.hookImagePath().isEmpty()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+        if (o.hookImageScaleSet)
+            backend.setHookImageScale(o.hookImageScale);
+        if (o.hookImageYSet)
+            backend.setHookImageY(o.hookImageY);
+    }
+    if (!o.emblemArg.isEmpty()) {
+        backend.setEmblemPath(o.emblemArg);
+        if (backend.emblemPath().isEmpty()) {
+            if (errorOut) *errorOut = backend.errorText();
+            return false;
+        }
+        if (o.emblemOpacitySet)
+            backend.setEmblemOpacity(o.emblemOpacity);
+        if (o.emblemScaleSet)
+            backend.setEmblemScale(o.emblemScale);
+        if (o.emblemTimingSet)
+            backend.setEmblemTiming(o.emblemTimingArg);
     }
     if (!o.subtitleArg.isEmpty()) {
         backend.setSubtitlePath(o.subtitleArg);

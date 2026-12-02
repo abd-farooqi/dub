@@ -57,7 +57,24 @@ Rectangle {
     property string overlayPosition: "bottom"
     property string overlayStyle: "pill"
     property string overlaySize: "medium"
+    property string overlayTiming: "full"
     property bool safeZonesVisible: false
+
+    // Live Photo Montage & Hook + Beat-Drop properties
+    property var clips: []
+    property bool hasPhotos: false
+    property bool hookEnabled: false
+    property real beatDropSec: 2.5
+    property string clipTransition: "cut"
+    property real transitionDuration: 0.30
+    property string photoMotion: "none"
+    property url hookImageUrl
+    property real hookImageScale: 0.28
+    property real hookImageY: 0.66
+    property url emblemUrl
+    property real emblemOpacity: 0.78
+    property real emblemScale: 0.34
+    property string emblemTiming: "drop"
 
     property alias videoOutput: liveVideoOutput
 
@@ -70,6 +87,7 @@ Rectangle {
     signal fxLayerRemoveRequested(string layerId)
     signal reframeOffsetDragged(real offset)
 
+    readonly property bool gpuEffectsAvailable: root.GraphicsInfo.api !== GraphicsInfo.Software && root.GraphicsInfo.api !== GraphicsInfo.Unknown
     readonly property bool drawingMode: root.maskMode || root.fxRegionMode
     readonly property bool showingRenderedPreview: root.previewCacheReady && !root.compareOriginal && !root.drawingMode
     readonly property bool liveEditsActive: !root.drawingMode && !root.compareOriginal && !root.showingRenderedPreview
@@ -97,8 +115,120 @@ Rectangle {
         return r === 90 || r === 270
     }
 
+    readonly property bool livePhotoMontage: root.hasPhotos && root.clips && root.clips.length > 0 && !root.showingRenderedPreview
+    readonly property var activeClipState: {
+        var def = { index: 0, url: root.thumbUrl, isImage: false, localT: 0.0, dur: 1.0, prog: 0.0, isHookShot: false }
+        if (!root.livePhotoMontage)
+            return def
+        var list = root.clips
+        var t = Math.max(0.0, root.currentSeconds)
+        var picked = 0
+        for (var i = 0; i < list.length; i++) {
+            var s = Number(list[i].startSec)
+            if (isNaN(s)) s = 0
+            if (t >= s - 0.001)
+                picked = i
+            else
+                break
+        }
+        var c = list[picked]
+        var cStart = Number(c.startSec) || 0.0
+        var cDur = Math.max(0.15, Number(c.duration) || 1.0)
+        var loc = Math.max(0.0, t - cStart)
+        var p = Math.max(0.0, Math.min(1.0, loc / cDur))
+        return {
+            index: picked,
+            url: (c.isImage && c.thumbUrl && c.thumbUrl.toString() !== "") ? c.thumbUrl : root.thumbUrl,
+            isImage: !!c.isImage,
+            localT: loc,
+            dur: cDur,
+            prog: p,
+            isHookShot: root.hookEnabled && picked === 0
+        }
+    }
+    readonly property real livePhotoZoom: {
+        if (!root.liveEditsActive || !root.livePhotoMontage || !root.activeClipState.isImage)
+            return 1.0
+        if (root.photoMotion === "none" || root.photoMotion === "")
+            return 1.0
+        var st = root.activeClipState
+        var ease = st.prog * st.prog * (3.0 - 2.0 * st.prog)
+        if (st.isHookShot)
+            return 1.0 + 0.09 * ease
+        if (root.photoMotion === "zoom_punch") {
+            var punchDur = Math.max(0.14, st.dur * 0.36)
+            var rem = Math.max(0.0, 1.0 - st.localT / punchDur)
+            return 1.04 + 0.16 * rem * rem
+        }
+        if (root.photoMotion === "ken_burns")
+            return (st.index % 2 === 0) ? (1.0 + 0.14 * ease) : (1.14 - 0.14 * ease)
+        if (root.photoMotion === "alternating_pan")
+            return 1.12
+        return 1.0
+    }
+    readonly property real livePhotoPanX: {
+        if (!root.liveEditsActive || !root.livePhotoMontage || !root.activeClipState.isImage)
+            return 0.0
+        if (root.photoMotion !== "alternating_pan" || root.activeClipState.isHookShot)
+            return 0.0
+        var st = root.activeClipState
+        var ease = st.prog * st.prog * (3.0 - 2.0 * st.prog)
+        var dir = (st.index % 2 === 0) ? (ease - 0.5) : (0.5 - ease)
+        return dir * 0.08
+    }
+    readonly property real liveCutFlashAlpha: {
+        if (!root.liveEditsActive || !root.livePhotoMontage || !root.playing)
+            return 0.0
+        if (root.clipTransition !== "flash" || root.activeClipState.index <= 0)
+            return 0.0
+        var winLen = Math.max(0.08, Math.min(0.20, root.transitionDuration))
+        if (root.activeClipState.localT >= winLen)
+            return 0.0
+        return Math.pow(1.0 - root.activeClipState.localT / winLen, 2) * 0.72
+    }
+    readonly property real liveCutBlackAlpha: {
+        if (!root.liveEditsActive || !root.livePhotoMontage || !root.playing)
+            return 0.0
+        if (root.clipTransition !== "fadeblack" || root.activeClipState.index <= 0)
+            return 0.0
+        var winLen = Math.max(0.10, Math.min(0.24, root.transitionDuration))
+        if (root.activeClipState.localT >= winLen)
+            return 0.0
+        return (1.0 - root.activeClipState.localT / winLen) * 0.78
+    }
+    readonly property bool textVisibleAtPlayhead: {
+        if (root.overlayText.trim() === "")
+            return false
+        if (!root.hookEnabled || root.overlayTiming === "full")
+            return true
+        if (root.overlayTiming === "hook")
+            return root.currentSeconds < root.beatDropSec - 0.005
+        if (root.overlayTiming === "drop")
+            return root.currentSeconds >= root.beatDropSec - 0.005
+        return true
+    }
+    readonly property bool hookImageVisibleAtPlayhead: {
+        if (root.hookImageUrl.toString() === "")
+            return false
+        if (!root.hookEnabled)
+            return true
+        return root.currentSeconds < root.beatDropSec - 0.005
+    }
+    readonly property bool emblemVisibleAtPlayhead: {
+        if (root.emblemUrl.toString() === "")
+            return false
+        if (!root.hookEnabled || root.emblemTiming === "full")
+            return true
+        if (root.emblemTiming === "drop")
+            return root.currentSeconds >= root.beatDropSec - 0.005
+        if (root.emblemTiming === "hook")
+            return root.currentSeconds < root.beatDropSec - 0.005
+        return true
+    }
+
     function targetAspectValue() {
         if (root.aspectRatio === "9:16") return 9.0 / 16.0
+        if (root.aspectRatio === "3:4") return 3.0 / 4.0
         if (root.aspectRatio === "4:5") return 4.0 / 5.0
         if (root.aspectRatio === "1:1") return 1.0
         if (root.aspectRatio === "16:9") return 16.0 / 9.0
@@ -217,6 +347,9 @@ Rectangle {
     readonly property var colorParams: {
         var base = { brightness: 0.0, contrast: 0.0, saturation: 0.0, colorization: 0.0, tint: "#ffffff" }
         switch (root.colorPreset) {
+        case "phonk":
+            base = { brightness: -0.04, contrast: 0.28, saturation: -0.08, colorization: 0.07, tint: "#6b84a6" }
+            break
         case "warm":
             base = { brightness: 0.03, contrast: 0.05, saturation: 0.14, colorization: 0.14, tint: "#ffb86c" }
             break
@@ -338,13 +471,17 @@ Rectangle {
                     anchors.fill: parent
                     source: root.showingRenderedPreview && root.previewThumbUrl.toString() !== ""
                         ? root.previewThumbUrl
-                        : root.thumbUrl
-                    fillMode: root.showingRenderedPreview ? Image.PreserveAspectFit : Image.Stretch
+                        : (root.livePhotoMontage ? root.activeClipState.url : root.thumbUrl)
+                    fillMode: root.showingRenderedPreview
+                        ? Image.PreserveAspectFit
+                        : (root.livePhotoMontage ? Image.PreserveAspectCrop : Image.Stretch)
                     smooth: true
-                    cache: false
+                    cache: root.livePhotoMontage
                     visible: {
                         // When holding Compare or editing masks/regions while a rendered preview is loaded, force original poster.
                         if ((root.compareOriginal || root.drawingMode) && root.previewCacheReady)
+                            return true
+                        if (root.livePhotoMontage)
                             return true
                         return !root.playing || !root.hasVideoFrame
                     }
@@ -356,6 +493,8 @@ Rectangle {
                     fillMode: VideoOutput.PreserveAspectFit
                     visible: {
                         if ((root.compareOriginal || root.drawingMode) && root.previewCacheReady)
+                            return false
+                        if (root.livePhotoMontage)
                             return false
                         return root.playing || root.hasVideoFrame
                     }
@@ -376,11 +515,12 @@ Rectangle {
             z: 1
 
             // Composed video layers with native in-place MultiEffect color grading via layer.effect
+            // (guarded by gpuEffectsAvailable so Qt's software backend never blanks the video frame).
             Item {
                 id: composedMedia
                 anchors.fill: parent
                 opacity: root.liveFadeOpacity
-                layer.enabled: root.liveEditsActive && root.hasColorEffect
+                layer.enabled: root.gpuEffectsAvailable && root.liveEditsActive && root.hasColorEffect
                 layer.smooth: true
                 layer.effect: MultiEffect {
                     brightness: root.colorParams.brightness
@@ -401,7 +541,7 @@ Rectangle {
                     anchors.centerIn: parent
                     width: contentArea.vm.coverW
                     height: contentArea.vm.coverH
-                    layer.enabled: visible && root.liveEditsActive
+                    layer.enabled: root.gpuEffectsAvailable && visible && root.liveEditsActive
                     layer.smooth: true
                     layer.effect: MultiEffect {
                         blurEnabled: true
@@ -418,8 +558,11 @@ Rectangle {
                             Scale {
                                 origin.x: width * 0.5
                                 origin.y: height * 0.5
-                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel
-                                yScale: root.zoomLevel
+                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel * root.livePhotoZoom
+                                yScale: root.zoomLevel * root.livePhotoZoom
+                            },
+                            Translate {
+                                x: root.livePhotoPanX * width
                             },
                             Rotation {
                                 origin.x: width * 0.5
@@ -428,10 +571,20 @@ Rectangle {
                             }
                         ]
 
+                        Image {
+                            anchors.fill: parent
+                            visible: root.livePhotoMontage
+                            source: root.livePhotoMontage ? root.activeClipState.url : ""
+                            fillMode: Image.PreserveAspectCrop
+                            smooth: true
+                            cache: true
+                        }
+
                         ShaderEffectSource {
                             anchors.fill: parent
+                            visible: !root.livePhotoMontage
                             sourceItem: rawMediaItem
-                            live: root.liveEditsActive && blurBgLayer.visible
+                            live: root.liveEditsActive && blurBgLayer.visible && !root.livePhotoMontage
                             smooth: true
                         }
                     }
@@ -460,8 +613,11 @@ Rectangle {
                             Scale {
                                 origin.x: width * 0.5
                                 origin.y: height * 0.5
-                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel
-                                yScale: root.zoomLevel
+                                xScale: (root.flipHorizontal ? -1 : 1) * root.zoomLevel * root.livePhotoZoom
+                                yScale: root.zoomLevel * root.livePhotoZoom
+                            },
+                            Translate {
+                                x: root.livePhotoPanX * width
                             },
                             Rotation {
                                 origin.x: width * 0.5
@@ -470,11 +626,21 @@ Rectangle {
                             }
                         ]
 
+                        Image {
+                            anchors.fill: parent
+                            visible: root.livePhotoMontage
+                            source: root.livePhotoMontage ? root.activeClipState.url : ""
+                            fillMode: Image.PreserveAspectCrop
+                            smooth: true
+                            cache: true
+                        }
+
                         ShaderEffectSource {
                             anchors.fill: parent
+                            visible: !root.livePhotoMontage
                             sourceItem: rawMediaItem
-                            hideSource: root.liveEditsActive
-                            live: root.liveEditsActive
+                            hideSource: root.liveEditsActive && !root.livePhotoMontage
+                            live: root.liveEditsActive && !root.livePhotoMontage
                             smooth: true
                         }
                     }
@@ -611,10 +777,26 @@ Rectangle {
                 Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right; width: Math.max(8, parent.width * 0.045); color: "#08080a" }
             }
 
-            // Live Quick Text Overlay (5 typography styles & 3 sizes) positioned inside reframed viewport
+            // Live Cut Transition Flash / Dip-Black pulse during instant photo-montage playback
+            Rectangle {
+                visible: root.liveCutFlashAlpha > 0.01
+                anchors.fill: parent
+                color: "#ffffff"
+                opacity: root.liveCutFlashAlpha
+                z: 2
+            }
+            Rectangle {
+                visible: root.liveCutBlackAlpha > 0.01
+                anchors.fill: parent
+                color: "#000000"
+                opacity: root.liveCutBlackAlpha
+                z: 2
+            }
+
+            // Live Quick Text Overlay (5 typography styles & 3 sizes) with Hook / Drop / Full timing
             Rectangle {
                 id: textOverlayBox
-                visible: root.liveEditsActive && root.overlayText.trim() !== ""
+                visible: root.liveEditsActive && root.textVisibleAtPlayhead
                 z: 3
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: {
@@ -637,18 +819,49 @@ Rectangle {
                     text: root.overlayText.trim()
                     font.pixelSize: {
                         var div = root.overlaySize === "small" ? 23 : (root.overlaySize === "large" ? 13 : 17)
-                        return Math.max(11, Math.min(30, Math.round(frameViewport.height / div)))
+                        return Math.max(11, Math.min(34, Math.round(frameViewport.height / div)))
                     }
-                    font.weight: root.overlayStyle === "minimal" ? Font.Medium : Font.Bold
+                    font.weight: root.overlayStyle === "minimal" ? Font.Medium : Font.Black
                     color: root.overlayStyle === "neon" ? root.accentColor
                          : root.overlayStyle === "cinema" ? "#fde047"
                          : "#ffffff"
                     style: root.overlayStyle === "minimal" ? Text.Raised : Text.Outline
-                    styleColor: root.overlayStyle === "minimal" ? "#aa000000" : "#e8000000"
+                    styleColor: root.overlayStyle === "minimal" ? "#aa000000" : "#ff000000"
                     wrapMode: Text.WordWrap
                     maximumLineCount: 3
                     elide: Text.ElideRight
                 }
+            }
+
+            // Live Hook Sticker / Flag PNG Overlay (visible during Hook buildup)
+            Image {
+                id: hookPngOverlay
+                visible: root.liveEditsActive && root.hookImageVisibleAtPlayhead
+                source: root.hookImageUrl
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                cache: true
+                width: Math.max(20, frameViewport.width * Math.max(0.10, Math.min(0.65, root.hookImageScale)))
+                height: sourceSize.width > 0 ? (width * sourceSize.height / sourceSize.width) : (width * 0.6)
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round(frameViewport.height * Math.max(0.10, Math.min(0.90, root.hookImageY)) - height * 0.5)
+                opacity: root.liveFadeOpacity
+                z: 3
+            }
+
+            // Live Center Drop Emblem / Watermark PNG Overlay (visible during Drop or Full)
+            Image {
+                id: emblemPngOverlay
+                visible: root.liveEditsActive && root.emblemVisibleAtPlayhead
+                source: root.emblemUrl
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                cache: true
+                width: Math.max(24, frameViewport.width * Math.max(0.10, Math.min(0.75, root.emblemScale)))
+                height: sourceSize.width > 0 ? (width * sourceSize.height / sourceSize.width) : width
+                anchors.centerIn: parent
+                opacity: Math.max(0.10, Math.min(1.0, root.emblemOpacity)) * root.liveFadeOpacity
+                z: 3
             }
 
             // Safe-Zone Guides overlay for 9:16 Reels / TikTok / Shorts (and proportional portrait/landscape guides)
@@ -1168,8 +1381,8 @@ Rectangle {
             id: playBadge
             anchors.centerIn: parent
             text: root.playing
-                ? qsTr("■ Stop (P)")
-                : (root.canDragReframe ? qsTr("▶ Preview (P) · Drag to pan crop") : qsTr("▶ Preview (P)"))
+                ? qsTr("■ Pause (Space)")
+                : (root.canDragReframe ? qsTr("▶ Play (Space) · Drag to pan crop") : qsTr("▶ Play (Space)"))
             font.pixelSize: 11
             color: root.playing ? root.accentColor : "#e6e6eb"
         }

@@ -117,6 +117,9 @@ bool parseAspectRatio(const QString &ratio, double *numOut, double *denOut) {
     if (ratio == "9:16") {
         *numOut = 9.0; *denOut = 16.0; return true;
     }
+    if (ratio == "3:4") {
+        *numOut = 3.0; *denOut = 4.0; return true;
+    }
     if (ratio == "4:5") {
         *numOut = 4.0; *denOut = 5.0; return true;
     }
@@ -236,6 +239,8 @@ QString buildEffectLayerFilter(const QString &effect, double rawIntensity, int b
 }
 
 QString colorPresetFilter(const QString &preset) {
+    if (preset == "phonk")
+        return "unsharp=7:7:1.35:5:5:0.0,eq=contrast=1.24:brightness=-0.03:saturation=0.92:gamma=0.92,colorbalance=rs=-0.03:gs=-0.01:bs=0.04:rh=0.04:gh=0.02:bh=-0.02";
     if (preset == "warm")
         return "colorbalance=rs=0.06:gs=0.02:bs=-0.06:rm=0.04:bm=-0.04,eq=saturation=1.10:contrast=1.03";
     if (preset == "moody")
@@ -582,7 +587,8 @@ void appendSfxMixGraph(QStringList &fcParts, const QList<ResolvedSfxEvent> &even
 }
 
 QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH,
-                             const QString &photoMotion, const QString &outLabel) {
+                             const QString &photoMotion, const QString &outLabel,
+                             bool isHookShot = false) {
     const QString scaleCrop = QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
                                       "crop=%2:%3,setsar=1")
                                   .arg(clipIndex).arg(targetW).arg(targetH);
@@ -597,7 +603,11 @@ QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH
     const QString prog = QString("min(on/%1,1)").arg(denom);
     const QString ease = QString("(%1*%1*(3-2*%1))").arg(prog);
     QString zp;
-    if (mot == "ken_burns") {
+    if (isHookShot) {
+        // Hook buildup shot: steady atmospheric slow push-in right up to the beat drop.
+        zp = QString("zoompan=z='1.0+0.09*%1':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                 .arg(ease).arg(frames).arg(targetW).arg(targetH);
+    } else if (mot == "ken_burns") {
         if (clipIndex % 2 == 0) {
             zp = QString("zoompan=z='1.0+0.14*%1':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
                      .arg(ease).arg(frames).arg(targetW).arg(targetH);
@@ -676,7 +686,8 @@ QStringList buildMultiClipPreamble(const ExportOptions &opts, bool includeAudio,
         effDurs.append(dur);
 
         if (isImg) {
-            segs << buildPhotoClipFilter(i, dur, targetW, targetH, opts.photoMotion, cv);
+            segs << buildPhotoClipFilter(i, dur, targetW, targetH, opts.photoMotion, cv,
+                                         opts.hookEnabled && i == 0);
         } else if (hasPhoto) {
             segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
                             "crop=%2:%3,setsar=1,fps=30,settb=AVTB,format=yuv420p%4")
@@ -2008,6 +2019,8 @@ EditSnapshot Backend::captureSnapshot() const {
     s.transitionDuration = m_transitionDuration;
     s.photoMotion = m_photoMotion;
     s.defaultPhotoDuration = m_defaultPhotoDuration;
+    s.hookEnabled = m_hookEnabled;
+    s.beatDropSec = m_beatDropSec;
     s.transitionSfx = m_transitionSfx;
     s.transitionSfxPath = m_transitionSfxPath;
     s.sfxVolume = m_sfxVolume;
@@ -2056,6 +2069,14 @@ EditSnapshot Backend::captureSnapshot() const {
     s.overlayPosition = m_overlayPosition;
     s.overlayStyle = m_overlayStyle;
     s.overlaySize = m_overlaySize;
+    s.overlayTiming = m_overlayTiming;
+    s.hookImagePath = m_hookImagePath;
+    s.hookImageScale = m_hookImageScale;
+    s.hookImageY = m_hookImageY;
+    s.emblemPath = m_emblemPath;
+    s.emblemOpacity = m_emblemOpacity;
+    s.emblemScale = m_emblemScale;
+    s.emblemTiming = m_emblemTiming;
     s.subtitlePath = m_subtitlePath;
     s.originalVolume = m_originalVolume;
     s.newAudioVolume = m_newAudioVolume;
@@ -2089,6 +2110,8 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_transitionDuration = s.transitionDuration;
     m_photoMotion = s.photoMotion;
     m_defaultPhotoDuration = s.defaultPhotoDuration;
+    m_hookEnabled = s.hookEnabled;
+    m_beatDropSec = s.beatDropSec;
     m_transitionSfx = s.transitionSfx;
     m_transitionSfxPath = s.transitionSfxPath;
     m_sfxVolume = s.sfxVolume;
@@ -2137,6 +2160,14 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_overlayPosition = s.overlayPosition;
     m_overlayStyle = s.overlayStyle;
     m_overlaySize = s.overlaySize;
+    m_overlayTiming = s.overlayTiming;
+    m_hookImagePath = s.hookImagePath;
+    m_hookImageScale = s.hookImageScale;
+    m_hookImageY = s.hookImageY;
+    m_emblemPath = s.emblemPath;
+    m_emblemOpacity = s.emblemOpacity;
+    m_emblemScale = s.emblemScale;
+    m_emblemTiming = s.emblemTiming;
     m_subtitlePath = s.subtitlePath;
     m_originalVolume = s.originalVolume;
     m_newAudioVolume = s.newAudioVolume;
@@ -2573,6 +2604,102 @@ void Backend::setPhotoMotion(const QString &motion) {
     emit stateChanged();
 }
 
+void Backend::setHookEnabled(bool enabled) {
+    if (m_hookEnabled == enabled)
+        return;
+    recordUndoSnapshot();
+    m_hookEnabled = enabled;
+    if (m_hookEnabled) {
+        if (!m_clips.isEmpty() && m_clips.first().isImage) {
+            m_clips[0].duration = std::clamp(m_beatDropSec, 0.5, 15.0);
+            recalcClipsMetadata(true);
+        }
+        if (m_overlayTiming == "full" && !m_overlayText.trimmed().isEmpty())
+            m_overlayTiming = "hook";
+    }
+    invalidatePreviewCache();
+    emit clipsChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::setBeatDropSec(double seconds) {
+    const double clamped = std::clamp(seconds, 0.5, 15.0);
+    if (std::abs(clamped - m_beatDropSec) < 0.005)
+        return;
+    recordUndoSnapshot("beatDropSec");
+    m_beatDropSec = clamped;
+    if (m_hookEnabled && !m_clips.isEmpty() && m_clips.first().isImage) {
+        m_clips[0].duration = clamped;
+        recalcClipsMetadata(true);
+        emit clipsChanged();
+        emit trimChanged();
+        emit effectiveDurationChanged();
+    }
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setBeatDropAtPlayhead(double playheadSec) {
+    const double clamped = std::clamp(playheadSec, 0.5, 15.0);
+    beginEditGroup();
+    if (!m_hookEnabled)
+        setHookEnabled(true);
+    setBeatDropSec(clamped);
+    endEditGroup();
+    if (!m_beatTimestamps.isEmpty() && m_clips.size() >= 2)
+        applyDetectedBeats(m_beatTimestamps, m_estimatedBpm);
+}
+
+void Backend::pickHookEditPhotos() {
+    if (!m_picker)
+        return;
+    m_picker->openFiles(
+        tr("Select Hook + Beat-Drop Photos (1st = Hook Intro)"),
+        tr("Photo files"),
+        {"*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.tif", "*.tiff"},
+        m_lastVideoDir,
+        [this](const QStringList &paths, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (paths.isEmpty())
+                return;
+            if (!setMediaPaths(paths))
+                return;
+            beginEditGroup();
+            m_hookEnabled = true;
+            m_beatDropSec = 2.50;
+            m_aspectRatio = "3:4";
+            m_reframeMode = "crop";
+            m_colorPreset = "phonk";
+            m_vignette = true;
+            m_clipTransition = "flash";
+            m_transitionDuration = 0.18;
+            m_photoMotion = "zoom_punch";
+            m_overlayPosition = "center";
+            m_overlayStyle = "bold";
+            m_overlaySize = "large";
+            m_overlayTiming = "hook";
+            m_defaultPhotoDuration = 0.62;
+            for (int i = 0; i < m_clips.size(); ++i) {
+                if (!m_clips[i].isImage)
+                    continue;
+                m_clips[i].duration = (i == 0) ? m_beatDropSec : m_defaultPhotoDuration;
+            }
+            recalcClipsMetadata(true);
+            endEditGroup();
+            invalidatePreviewCache();
+            emit clipsChanged();
+            emit trimChanged();
+            emit effectiveDurationChanged();
+            emit stateChanged();
+        });
+}
+
 void Backend::setTransitionSfx(const QString &sfx) {
     const QString norm = isValidSfxType(sfx) ? sfx : QString("none");
     if (m_transitionSfx == norm)
@@ -2755,11 +2882,27 @@ void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
     if (estimatedBpm > 0)
         m_estimatedBpm = estimatedBpm;
     if (m_clips.size() >= 2 && !beats.isEmpty()) {
-        // Filter out tiny leading transients < 0.22s so the first photo isn't a 1-frame flash.
+        // When Hook mode is active, Clip #0 holds cleanly until beatDropSec,
+        // and only beats at or after beatDropSec pace the Drop Montage clips (#1..N-1).
+        const bool lockHook = m_hookEnabled && m_clips.first().isImage;
+        const double dropAnchor = lockHook ? std::clamp(m_beatDropSec, 0.5, 15.0) : 0.0;
+
         QList<double> rawCuts;
         for (double b : beats) {
-            if (b >= 0.22)
-                rawCuts.append(b);
+            if (lockHook) {
+                if (b >= dropAnchor + 0.18)
+                    rawCuts.append(b - dropAnchor);
+            } else {
+                if (b >= 0.22)
+                    rawCuts.append(b);
+            }
+        }
+        if (rawCuts.isEmpty()) {
+            // Fall back to relative spacing from all detected beats if audio ends before dropAnchor.
+            for (double b : beats) {
+                if (b >= 0.22)
+                    rawCuts.append(b);
+            }
         }
         if (rawCuts.isEmpty())
             rawCuts = beats;
@@ -2796,6 +2939,10 @@ void Backend::applyDetectedBeats(const QList<double> &beats, int estimatedBpm) {
         for (int i = 0; i < m_clips.size(); ++i) {
             if (!m_clips[i].isImage)
                 continue;
+            if (lockHook && i == 0) {
+                m_clips[0].duration = dropAnchor;
+                continue;
+            }
             double dur = (ivIdx < intervals.size()) ? intervals.at(ivIdx) : medianInterval;
             // Compensate slightly for xfade overlap so visual cut centers stay aligned on beat drops.
             if (useXfade && i > 0)
@@ -3038,6 +3185,8 @@ void Backend::setClipDuration(int index, double seconds) {
         return;
     recordUndoSnapshot(QString("clipDur_%1").arg(index));
     m_clips[index].duration = clamped;
+    if (index == 0 && m_hookEnabled && m_clips[0].isImage)
+        m_beatDropSec = std::clamp(clamped, 0.5, 15.0);
     recalcClipsMetadata(true);
     invalidatePreviewCache();
     emit clipsChanged();
@@ -3054,7 +3203,11 @@ void Backend::applyUniformPhotoDuration(double seconds) {
         recordUndoSnapshot("uniformPhotoDur");
         m_defaultPhotoDuration = clamped;
     }
-    for (ClipItem &c : m_clips) {
+    for (int i = 0; i < m_clips.size(); ++i) {
+        // Keep Clip #0 locked to beatDropSec when Hook + Beat-Drop mode is active.
+        if (m_hookEnabled && i == 0)
+            continue;
+        ClipItem &c = m_clips[i];
         if (c.isImage && std::abs(c.duration - clamped) >= 0.005) {
             if (!changedAny) {
                 recordUndoSnapshot("uniformPhotoDur");
@@ -3200,7 +3353,8 @@ bool Backend::hasVideoEdits(const ExportOptions &opts) {
         return true;
     if (opts.stabilizeVideo)
         return true;
-    if (!opts.overlayText.trimmed().isEmpty() || !opts.subtitlePath.trimmed().isEmpty())
+    if (!opts.overlayText.trimmed().isEmpty() || !opts.subtitlePath.trimmed().isEmpty() ||
+        !opts.hookImagePath.trimmed().isEmpty() || !opts.emblemPath.trimmed().isEmpty())
         return true;
     if (opts.exportFormat == "gif" || targetMbForFormat(opts.exportFormat, opts.targetSizeMb) > 0)
         return true;
@@ -3248,6 +3402,8 @@ int Backend::activeEditCount() const {
     if (m_audioEffect != "none") ++count;
     if (m_audioPitch != 0 || std::abs(m_audioBass) > 0.1 || std::abs(m_audioTreble) > 0.1) ++count;
     if (!m_overlayText.trimmed().isEmpty()) ++count;
+    if (!m_hookImagePath.trimmed().isEmpty()) ++count;
+    if (!m_emblemPath.trimmed().isEmpty()) ++count;
     if (!m_subtitlePath.trimmed().isEmpty()) ++count;
     if (m_useHardwareEncode && hwEncoderAvailable()) ++count;
     return count;
@@ -3654,7 +3810,7 @@ void Backend::setRampSpeed(double speed) {
 }
 
 void Backend::setAspectRatio(const QString &ratio) {
-    static const QStringList valid{"original", "9:16", "4:5", "1:1", "16:9"};
+    static const QStringList valid{"original", "9:16", "3:4", "4:5", "1:1", "16:9"};
     const QString norm = valid.contains(ratio) ? ratio : QString("original");
     if (m_aspectRatio == norm)
         return;
@@ -3729,7 +3885,7 @@ void Backend::setVideoFadeOut(bool enabled) {
 
 void Backend::setColorPreset(const QString &preset) {
     static const QStringList valid{
-        "none", "warm", "moody", "vivid", "crisp", "bw",
+        "none", "phonk", "warm", "moody", "vivid", "crisp", "bw",
         "teal_orange", "vintage", "cyberpunk", "noir", "sepia", "pastel", "golden"
     };
     const QString norm = valid.contains(preset) ? preset : QString("none");
@@ -4077,6 +4233,176 @@ void Backend::setOverlaySize(const QString &size) {
     emit stateChanged();
 }
 
+void Backend::setOverlayTiming(const QString &timing) {
+    const QString norm = (timing == "hook" || timing == "drop") ? timing : QString("full");
+    if (m_overlayTiming == norm)
+        return;
+    recordUndoSnapshot();
+    m_overlayTiming = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setHookImagePath(const QString &pathOrUrl) {
+    const QString norm = normalizePath(pathOrUrl);
+    if (norm.isEmpty()) {
+        clearHookImage();
+        return;
+    }
+    if (!QFileInfo::exists(norm)) {
+        m_errorText = tr("Image file not found: %1").arg(norm);
+        emit stateChanged();
+        return;
+    }
+    const QString absPath = QFileInfo(norm).absoluteFilePath();
+    if (m_hookImagePath == absPath)
+        return;
+    recordUndoSnapshot();
+    m_hookImagePath = absPath;
+    m_lastVideoDir = QFileInfo(absPath).absolutePath();
+    invalidatePreviewCache();
+    if (m_toolsAvailable)
+        m_errorText.clear();
+    emit stateChanged();
+}
+
+QString Backend::hookImageName() const {
+    return m_hookImagePath.isEmpty() ? QString() : QFileInfo(m_hookImagePath).fileName();
+}
+
+void Backend::setHookImageScale(double scale) {
+    const double clamped = std::clamp(scale, 0.10, 0.65);
+    if (std::abs(clamped - m_hookImageScale) < 0.005)
+        return;
+    recordUndoSnapshot("hookImgScale");
+    m_hookImageScale = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setHookImageY(double yNorm) {
+    const double clamped = std::clamp(yNorm, 0.10, 0.90);
+    if (std::abs(clamped - m_hookImageY) < 0.005)
+        return;
+    recordUndoSnapshot("hookImgY");
+    m_hookImageY = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::pickHookImage() {
+    if (!m_picker)
+        return;
+    m_picker->openFile(
+        tr("Select Hook Sticker / Flag PNG"),
+        tr("Image files"),
+        {"*.png", "*.webp", "*.jpg", "*.jpeg"},
+        m_lastVideoDir,
+        [this](const QString &path, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (!path.isEmpty())
+                setHookImagePath(path);
+        });
+}
+
+void Backend::clearHookImage() {
+    if (m_hookImagePath.isEmpty())
+        return;
+    recordUndoSnapshot();
+    m_hookImagePath.clear();
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setEmblemPath(const QString &pathOrUrl) {
+    const QString norm = normalizePath(pathOrUrl);
+    if (norm.isEmpty()) {
+        clearEmblemImage();
+        return;
+    }
+    if (!QFileInfo::exists(norm)) {
+        m_errorText = tr("Image file not found: %1").arg(norm);
+        emit stateChanged();
+        return;
+    }
+    const QString absPath = QFileInfo(norm).absoluteFilePath();
+    if (m_emblemPath == absPath)
+        return;
+    recordUndoSnapshot();
+    m_emblemPath = absPath;
+    m_lastVideoDir = QFileInfo(absPath).absolutePath();
+    invalidatePreviewCache();
+    if (m_toolsAvailable)
+        m_errorText.clear();
+    emit stateChanged();
+}
+
+QString Backend::emblemName() const {
+    return m_emblemPath.isEmpty() ? QString() : QFileInfo(m_emblemPath).fileName();
+}
+
+void Backend::setEmblemOpacity(double opacity) {
+    const double clamped = std::clamp(opacity, 0.10, 1.0);
+    if (std::abs(clamped - m_emblemOpacity) < 0.005)
+        return;
+    recordUndoSnapshot("emblemOpacity");
+    m_emblemOpacity = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setEmblemScale(double scale) {
+    const double clamped = std::clamp(scale, 0.10, 0.75);
+    if (std::abs(clamped - m_emblemScale) < 0.005)
+        return;
+    recordUndoSnapshot("emblemScale");
+    m_emblemScale = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setEmblemTiming(const QString &timing) {
+    const QString norm = (timing == "full" || timing == "hook") ? timing : QString("drop");
+    if (m_emblemTiming == norm)
+        return;
+    recordUndoSnapshot();
+    m_emblemTiming = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::pickEmblemImage() {
+    if (!m_picker)
+        return;
+    m_picker->openFile(
+        tr("Select Drop Emblem / Watermark PNG"),
+        tr("PNG / Image files"),
+        {"*.png", "*.webp", "*.jpg", "*.jpeg"},
+        m_lastVideoDir,
+        [this](const QString &path, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (!path.isEmpty())
+                setEmblemPath(path);
+        });
+}
+
+void Backend::clearEmblemImage() {
+    if (m_emblemPath.isEmpty())
+        return;
+    recordUndoSnapshot();
+    m_emblemPath.clear();
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
 void Backend::setSubtitlePath(const QString &pathOrUrl) {
     const QString norm = normalizePath(pathOrUrl);
     if (norm.isEmpty()) {
@@ -4204,6 +4530,8 @@ void Backend::resetVideoEdits() {
     m_clipTransition = "cut";
     m_transitionDuration = 0.30;
     m_photoMotion = "none";
+    m_hookEnabled = false;
+    m_beatDropSec = 2.5;
     m_transitionSfx = "none";
     m_transitionSfxPath.clear();
     m_sfxVolume = 0.75;
@@ -4217,6 +4545,14 @@ void Backend::resetVideoEdits() {
     m_overlayPosition = "bottom";
     m_overlayStyle = "pill";
     m_overlaySize = "medium";
+    m_overlayTiming = "full";
+    m_hookImagePath.clear();
+    m_hookImageScale = 0.28;
+    m_hookImageY = 0.66;
+    m_emblemPath.clear();
+    m_emblemOpacity = 0.78;
+    m_emblemScale = 0.34;
+    m_emblemTiming = "drop";
     m_subtitlePath.clear();
     m_removeSilence = false;
     m_cleanSpeech = false;
@@ -4580,51 +4916,100 @@ bool Backend::loadDemoProject() {
         return false;
     }
 
-    auto paintSlide = [](const QString &path, const QColor &c1, const QColor &c2, const QColor &glow,
-                         const QString &title, const QString &sub, const QString &tag) {
-        QImage img(1280, 720, QImage::Format_RGB32);
+    auto paintSlide = [](const QString &path, const QColor &skyTop, const QColor &skyBot,
+                         const QColor &accent, const QColor &ridge, int motif) {
+        QImage img(720, 960, QImage::Format_RGB32);
         QPainter p(&img);
         p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::TextAntialiasing, true);
 
-        QLinearGradient bg(0, 0, 1280, 720);
-        bg.setColorAt(0.0, c1);
-        bg.setColorAt(1.0, c2);
+        QLinearGradient bg(0, 0, 0, 960);
+        bg.setColorAt(0.0, skyTop);
+        bg.setColorAt(0.58, skyBot);
+        bg.setColorAt(1.0, ridge.darker(160));
         p.fillRect(img.rect(), bg);
 
-        QRadialGradient rad(880, 260, 460);
-        rad.setColorAt(0.0, QColor(glow.red(), glow.green(), glow.blue(), 165));
-        rad.setColorAt(1.0, QColor(glow.red(), glow.green(), glow.blue(), 0));
+        // Sun / atmospheric glow orb
+        const qreal sunX = (motif % 2 == 0) ? 360.0 : (motif % 3 == 0 ? 480.0 : 250.0);
+        const qreal sunY = 260.0 + (motif % 3) * 40.0;
+        QRadialGradient rad(sunX, sunY, 340);
+        rad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 215));
+        rad.setColorAt(0.45, QColor(accent.red(), accent.green(), accent.blue(), 75));
+        rad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0));
         p.fillRect(img.rect(), rad);
 
-        QRadialGradient rad2(340, 520, 380);
-        rad2.setColorAt(0.0, QColor(255, 255, 255, 36));
-        rad2.setColorAt(1.0, QColor(255, 255, 255, 0));
-        p.fillRect(img.rect(), rad2);
+        // Crisp stylized sun / moon disc
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 220));
+        p.drawEllipse(QPointF(sunX, sunY), 74, 74);
 
-        p.setPen(QColor(255, 255, 255, 245));
-        QFont fTitle("Sans", 70, QFont::Bold);
-        fTitle.setLetterSpacing(QFont::AbsoluteSpacing, 6);
-        p.setFont(fTitle);
-        p.drawText(QRect(0, 235, 1280, 110), Qt::AlignCenter, title);
-
-        p.setPen(QColor(230, 235, 245, 200));
-        QFont fSub("Sans", 22, QFont::Normal);
-        fSub.setLetterSpacing(QFont::AbsoluteSpacing, 5);
-        p.setFont(fSub);
-        p.drawText(QRect(0, 350, 1280, 50), Qt::AlignCenter, sub);
-
-        p.setPen(QColor("#FFD60A"));
-        QFont fTag("Monospace", 18, QFont::DemiBold);
-        fTag.setLetterSpacing(QFont::AbsoluteSpacing, 3);
-        p.setFont(fTag);
-        p.drawText(QRect(0, 555, 1280, 40), Qt::AlignCenter, tag);
+        // Layered dramatic mountain silhouettes (looks striking with Phonk HDR + vignette)
+        auto drawRidge = [&](int baseY, int peak1X, int peak1Y, int peak2X, int peak2Y, const QColor &col) {
+            QPolygonF poly;
+            poly << QPointF(0, 960) << QPointF(0, baseY)
+                 << QPointF(peak1X, peak1Y) << QPointF(360, baseY - 20)
+                 << QPointF(peak2X, peak2Y) << QPointF(720, baseY + 15)
+                 << QPointF(720, 960);
+            p.setBrush(col);
+            p.drawPolygon(poly);
+        };
+        drawRidge(600, 170 + motif * 18, 420 + (motif % 2) * 35, 550 - motif * 12, 445, ridge.lighter(125));
+        drawRidge(720, 260 - motif * 14, 540, 610, 560 - (motif % 3) * 25, ridge);
+        drawRidge(830, 140, 700, 490, 680 + motif * 8, ridge.darker(155));
 
         p.end();
         return img.save(path, "JPG", 92);
     };
 
-    auto writeBeatWav = [](const QString &path, int durationSec, double bpm) {
+    auto paintHookBanner = [](const QString &path) {
+        QImage img(240, 140, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor("#111114"), 5));
+        p.setBrush(QColor("#b91c1c"));
+        p.drawRoundedRect(QRectF(6, 6, 228, 128), 8, 8);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor("#111114"));
+        p.drawRect(QRectF(8, 8, 224, 38));
+        p.setBrush(QColor("#15803d"));
+        p.drawRect(QRectF(8, 94, 224, 38));
+        p.setBrush(QColor("#facc15"));
+        p.drawEllipse(QPointF(120, 70), 22, 22);
+        p.setBrush(QColor("#111114"));
+        QPolygonF peak;
+        peak << QPointF(103, 82) << QPointF(120, 56) << QPointF(137, 82);
+        p.drawPolygon(peak);
+        p.end();
+        return img.save(path, "PNG");
+    };
+
+    auto paintDropEmblem = [](const QString &path) {
+        QImage img(320, 320, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setPen(QPen(QColor(255, 255, 255, 235), 6));
+        p.setBrush(QColor(18, 18, 22, 115));
+        p.drawEllipse(QPointF(160, 160), 112, 112);
+        p.setPen(QPen(QColor(255, 214, 10, 235), 3));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(160, 160), 92, 92);
+        // 8-point geometric star crest
+        QPolygonF star;
+        constexpr double kPi = 3.14159265358979323846;
+        for (int i = 0; i < 16; ++i) {
+            const double ang = i * kPi / 8.0 - kPi / 2.0;
+            const double r = (i % 2 == 0) ? 74.0 : 34.0;
+            star << QPointF(160.0 + r * std::cos(ang), 160.0 + r * std::sin(ang));
+        }
+        p.setPen(QPen(QColor(255, 255, 255, 230), 3));
+        p.setBrush(QColor(255, 255, 255, 45));
+        p.drawPolygon(star);
+        p.end();
+        return img.save(path, "PNG");
+    };
+
+    auto writeBeatDropWav = [](const QString &path, int durationSec, double dropSec, double bpm) {
         constexpr int sr = 44100;
         const int numSamples = sr * durationSec;
         QByteArray pcm(numSamples * 2, 0);
@@ -4633,16 +5018,29 @@ bool Backend::loadDemoProject() {
         constexpr double kTwoPi = 6.28318530717958647692;
         for (int i = 0; i < numSamples; ++i) {
             const double t = static_cast<double>(i) / sr;
-            const double inBeat = std::fmod(t, beatInterval);
             double val = 0.0;
-            if (inBeat < 0.14) {
-                const double env = std::exp(-inBeat * 24.0);
-                const double freq = 140.0 * std::exp(-inBeat * 14.0) + 48.0;
-                val += 0.78 * env * std::sin(kTwoPi * freq * inBeat);
+            if (t < dropSec) {
+                // Atmospheric buildup + rising tension before the drop
+                const double prog = t / std::max(0.1, dropSec);
+                const double pad = (0.14 + 0.16 * prog) *
+                    (std::sin(kTwoPi * 110.0 * t) + 0.5 * std::sin(kTwoPi * 165.0 * t));
+                const double riser = (prog > 0.65)
+                    ? 0.24 * (prog - 0.65) / 0.35 * std::sin(kTwoPi * (180.0 + 520.0 * prog) * t)
+                    : 0.0;
+                val = pad + riser;
+            } else {
+                // Heavy Phonk-style beat drop every beatInterval
+                const double rel = t - dropSec;
+                const double inBeat = std::fmod(rel, beatInterval);
+                if (inBeat < 0.16) {
+                    const double env = std::exp(-inBeat * 20.0);
+                    const double freq = 145.0 * std::exp(-inBeat * 14.0) + 46.0;
+                    val += 0.84 * env * std::sin(kTwoPi * freq * inBeat);
+                }
+                const double bass = 0.18 * std::sin(kTwoPi * 55.0 * rel) +
+                                    0.08 * std::sin(kTwoPi * 220.0 * rel);
+                val += bass;
             }
-            const double pad = 0.11 * std::sin(kTwoPi * 220.0 * t) +
-                               0.07 * std::sin(kTwoPi * 329.6 * t);
-            val += pad * (0.45 + 0.55 * std::sin(kTwoPi * (bpm / 120.0) * t));
             out[i] = static_cast<qint16>(std::clamp(val, -0.98, 0.98) * 32767.0);
         }
         QFile f(path);
@@ -4671,21 +5069,25 @@ bool Backend::loadDemoProject() {
         return true;
     };
 
-    const QString p1 = dir->filePath("shibuya_01.jpg");
-    const QString p2 = dir->filePath("midnight_02.jpg");
-    const QString p3 = dir->filePath("kyoto_03.jpg");
-    const QString p4 = dir->filePath("osaka_04.jpg");
-    const QString wav = dir->filePath("midnight_beat.wav");
+    const QString p1 = dir->filePath("01_hook_horizon.jpg");
+    const QString p2 = dir->filePath("02_crimson_peaks.jpg");
+    const QString p3 = dir->filePath("03_storm_valley.jpg");
+    const QString p4 = dir->filePath("04_golden_dusk.jpg");
+    const QString p5 = dir->filePath("05_obsidian_ridge.jpg");
+    const QString p6 = dir->filePath("06_ember_dawn.jpg");
+    const QString flagPng = dir->filePath("hook_banner.png");
+    const QString crestPng = dir->filePath("drop_crest.png");
+    const QString wav = dir->filePath("phonk_drop_96bpm.wav");
 
-    if (!paintSlide(p1, QColor("#0d1b2a"), QColor("#1b3a4b"), QColor("#00d4ff"),
-                    "SHIBUYA", "NEON CROSSING · 01", "TOKYO NIGHT") ||
-        !paintSlide(p2, QColor("#1a1033"), QColor("#3c1053"), QColor("#ff3cac"),
-                    "MIDNIGHT", "ELECTRIC RAIN · 02", "SHINJUKU") ||
-        !paintSlide(p3, QColor("#2a160c"), QColor("#5c2c16"), QColor("#ff9f1c"),
-                    "KYOTO", "LANTERN ALLEY · 03", "GION DISTRICT") ||
-        !paintSlide(p4, QColor("#0b2027"), QColor("#1e3d3a"), QColor("#2ec4b6"),
-                    "OSAKA", "DOTONBORI LIGHTS · 04", "MIDNIGHT RUN") ||
-        !writeBeatWav(wav, 12, 120.0)) {
+    if (!paintSlide(p1, QColor("#1b263b"), QColor("#415a77"), QColor("#f59e0b"), QColor("#24242e"), 0) ||
+        !paintSlide(p2, QColor("#2c0b0e"), QColor("#6e1423"), QColor("#fb7185"), QColor("#1e1316"), 1) ||
+        !paintSlide(p3, QColor("#0d1b2a"), QColor("#1b4965"), QColor("#38bdf8"), QColor("#121a24"), 2) ||
+        !paintSlide(p4, QColor("#2a160c"), QColor("#7c2d12"), QColor("#fbbf24"), QColor("#211612"), 3) ||
+        !paintSlide(p5, QColor("#141418"), QColor("#2d2d3a"), QColor("#e2e8f0"), QColor("#0d0d11"), 4) ||
+        !paintSlide(p6, QColor("#1a1033"), QColor("#4c1d95"), QColor("#f472b6"), QColor("#181226"), 5) ||
+        !paintHookBanner(flagPng) ||
+        !paintDropEmblem(crestPng) ||
+        !writeBeatDropWav(wav, 10, 2.40, 96.0)) {
         m_errorText = tr("Could not generate sample demo media.");
         emit stateChanged();
         return false;
@@ -4693,23 +5095,33 @@ bool Backend::loadDemoProject() {
 
     m_demoDir = std::move(dir);
     clearAll();
-    if (!setMediaPaths({p1, p2, p3, p4}))
+    if (!setMediaPaths({p1, p2, p3, p4, p5, p6}))
         return false;
     if (!setAudioPath(wav))
         return false;
 
     beginEditGroup();
-    applyUniformPhotoDuration(1.0);
+    setAspectRatio("3:4");
+    setHookEnabled(true);
+    setBeatDropSec(2.40);
+    applyUniformPhotoDuration(0.62);
     setClipTransition("flash");
+    setTransitionDuration(0.18);
     setPhotoMotion("zoom_punch");
-    setTransitionSfx("whoosh");
-    setColorPreset("vivid");
+    setColorPreset("phonk");
     setVignette(true);
-    setOverlayText("TOKYO AFTER MIDNIGHT");
+    setOverlayText("ECHOES OF TIME");
+    setOverlayPosition("center");
     setOverlayStyle("bold");
+    setOverlaySize("large");
+    setOverlayTiming("hook");
+    setHookImagePath(flagPng);
+    setEmblemPath(crestPng);
+    setEmblemTiming("drop");
+    setEmblemOpacity(0.75);
     endEditGroup();
 
-    m_statusText = tr("Example loaded — press Preview (P), try any tab on the right, or click Export");
+    m_statusText = tr("Example loaded — press Space to play or drag the Drop marker");
     m_errorText.clear();
     emit stateChanged();
     return true;
@@ -5089,7 +5501,8 @@ QString Backend::buildAtempoChain(double speed) {
 
 QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString &inLabel,
                                        const QString &outLabel, bool *isComplexOut,
-                                       bool includeVaapiUpload, bool includeTemporalFilters) {
+                                       bool includeVaapiUpload, bool includeTemporalFilters,
+                                       int hookImageInputIdx, int emblemInputIdx) {
     QStringList graphSegments;
     QStringList linear;
     QString cur = inLabel;
@@ -5248,6 +5661,7 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
                 }
             } else {
                 if (opts.aspectRatio == "9:16") { outW = 1080; outH = 1920; }
+                else if (opts.aspectRatio == "3:4") { outW = 1080; outH = 1440; }
                 else if (opts.aspectRatio == "4:5") { outW = 1080; outH = 1350; }
                 else if (opts.aspectRatio == "1:1") { outW = 1080; outH = 1080; }
                 else { outW = 1920; outH = 1080; }
@@ -5574,7 +5988,7 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
 
         QString styleParams;
         if (opts.overlayStyle == "bold") {
-            styleParams = "font='Sans Bold':fontcolor=white:borderw=4:bordercolor=black@0.95";
+            styleParams = "font='Sans Bold':fontcolor=white:borderw=5:bordercolor=black@1.0";
         } else if (opts.overlayStyle == "neon") {
             styleParams = "font='Sans Bold':fontcolor=#FFD60A:borderw=3:bordercolor=black@0.9:shadowcolor=#FFD60A@0.45:shadowx=0:shadowy=0";
         } else if (opts.overlayStyle == "minimal") {
@@ -5585,11 +5999,66 @@ QString Backend::buildVideoFilterGraph(const ExportOptions &opts, const QString 
             styleParams = "font='Sans Bold':fontcolor=white:borderw=2:bordercolor=black@0.85:box=1:boxcolor=black@0.45:boxborderw=10";
         }
 
-        linear << QString("drawtext=text='%1':%2:fontsize=%3:x=(w-text_w)/2:y=%4")
-                      .arg(escapeDrawtextText(textTrimmed), styleParams, sizeExpr, yExpr);
+        QString textEnable;
+        if (includeTemporalFilters && opts.hookEnabled) {
+            const double dropT = std::clamp(opts.beatDropSec, 0.5, 15.0);
+            if (opts.overlayTiming == "hook")
+                textEnable = QString(":enable='lt(t,%1)'").arg(dropT, 0, 'f', 3);
+            else if (opts.overlayTiming == "drop")
+                textEnable = QString(":enable='gte(t,%1)'").arg(dropT, 0, 'f', 3);
+        }
+
+        linear << QString("drawtext=text='%1':%2:fontsize=%3:x=(w-text_w)/2:y=%4%5")
+                      .arg(escapeDrawtextText(textTrimmed), styleParams, sizeExpr, yExpr, textEnable);
     }
     if (!opts.subtitlePath.trimmed().isEmpty()) {
         linear << QString("subtitles='%1'").arg(escapeFilterValue(opts.subtitlePath.trimmed()));
+    }
+
+    // 11b. Hook Sticker / Flag PNG & Center Drop Emblem / Watermark PNG overlays.
+    if (hookImageInputIdx >= 0 || emblemInputIdx >= 0) {
+        int workW = 1080, workH = 1440;
+        computeWorkingFrameSize(opts, &workW, &workH);
+        const double dropT = std::clamp(opts.beatDropSec, 0.5, 15.0);
+
+        if (hookImageInputIdx >= 0) {
+            isComplex = true;
+            flushLinear("[vpre_himg]");
+            const double sc = std::clamp(opts.hookImageScale, 0.10, 0.65);
+            const double yNorm = std::clamp(opts.hookImageY, 0.10, 0.90);
+            const int targetOvW = makeEven(std::max(32, static_cast<int>(std::lround(workW * sc))));
+            graphSegments << QString("[%1:v:0]scale=%2:-2,format=rgba[vhookimg]")
+                                 .arg(hookImageInputIdx).arg(targetOvW);
+            QString en;
+            if (includeTemporalFilters && opts.hookEnabled)
+                en = QString(":enable='lt(t,%1)'").arg(dropT, 0, 'f', 3);
+            graphSegments << QString("%1[vhookimg]overlay=x=(W-w)/2:y=round(H*%2-h/2):eof_action=repeat:shortest=0%3[vpost_himg]")
+                                 .arg(cur).arg(yNorm, 0, 'f', 3).arg(en);
+            cur = "[vpost_himg]";
+        }
+
+        if (emblemInputIdx >= 0) {
+            isComplex = true;
+            flushLinear("[vpre_emb]");
+            const double sc = std::clamp(opts.emblemScale, 0.10, 0.75);
+            const double op = std::clamp(opts.emblemOpacity, 0.10, 1.0);
+            const int targetOvW = makeEven(std::max(32, static_cast<int>(std::lround(workW * sc))));
+            QString alphaFilter = (op < 0.995)
+                ? QString(",colorchannelmixer=aa=%1").arg(op, 0, 'f', 3)
+                : QString();
+            graphSegments << QString("[%1:v:0]scale=%2:-2,format=rgba%3[vembimg]")
+                                 .arg(emblemInputIdx).arg(targetOvW).arg(alphaFilter);
+            QString en;
+            if (includeTemporalFilters && opts.hookEnabled) {
+                if (opts.emblemTiming == "drop")
+                    en = QString(":enable='gte(t,%1)'").arg(dropT, 0, 'f', 3);
+                else if (opts.emblemTiming == "hook")
+                    en = QString(":enable='lt(t,%1)'").arg(dropT, 0, 'f', 3);
+            }
+            graphSegments << QString("%1[vembimg]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=repeat:shortest=0%2[vpost_emb]")
+                                 .arg(cur, en);
+            cur = "[vpost_emb]";
+        }
     }
 
     // 12. VAAPI surface upload when hardware VAAPI encoding is active.
@@ -5910,6 +6379,17 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
 
     const QHash<QString, int> customSfxMap = appendCustomSfxInputs(args, sfxEvents, &nextInputIdx);
 
+    int hookImgInputIdx = -1;
+    if (!opts.hookImagePath.trimmed().isEmpty()) {
+        args << "-i" << opts.hookImagePath.trimmed();
+        hookImgInputIdx = nextInputIdx++;
+    }
+    int emblemInputIdx = -1;
+    if (!opts.emblemPath.trimmed().isEmpty()) {
+        args << "-i" << opts.emblemPath.trimmed();
+        emblemInputIdx = nextInputIdx++;
+    }
+
     QStringList preambleParts;
     QString vInLabel = "[0:v:0]";
     QString aJoinedLabel;
@@ -5921,7 +6401,8 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     }
 
     bool isComplexVideo = false;
-    QString videoGraph = buildVideoFilterGraph(opts, vInLabel, "[vout]", &isComplexVideo, useVaapi);
+    QString videoGraph = buildVideoFilterGraph(opts, vInLabel, "[vout]", &isComplexVideo, useVaapi,
+                                               true, hookImgInputIdx, emblemInputIdx);
     if (useClipPreamble) {
         if (!isComplexVideo) {
             if (!videoGraph.isEmpty())
@@ -6167,6 +6648,17 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
 
     const QHash<QString, int> customSfxMap = appendCustomSfxInputs(args, sfxEvents, &nextInputIdx);
 
+    int hookImgInputIdx = -1;
+    if (!p.hookImagePath.trimmed().isEmpty()) {
+        args << "-i" << p.hookImagePath.trimmed();
+        hookImgInputIdx = nextInputIdx++;
+    }
+    int emblemInputIdx = -1;
+    if (!p.emblemPath.trimmed().isEmpty()) {
+        args << "-i" << p.emblemPath.trimmed();
+        emblemInputIdx = nextInputIdx++;
+    }
+
     const QString cap720 = "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     QStringList preambleParts;
     QString vInLabel = "[0:v:0]";
@@ -6176,7 +6668,8 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
     }
 
     bool isComplexVideo = false;
-    QString videoGraph = buildVideoFilterGraph(p, vInLabel, "[vpre720]", &isComplexVideo, false);
+    QString videoGraph = buildVideoFilterGraph(p, vInLabel, "[vpre720]", &isComplexVideo, false,
+                                               true, hookImgInputIdx, emblemInputIdx);
     if (useClipPreamble) {
         if (isComplexVideo) {
             preambleParts << videoGraph;
@@ -6325,6 +6818,8 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
     opts.clipTransition = m_clipTransition;
     opts.transitionDuration = m_transitionDuration;
     opts.photoMotion = m_photoMotion;
+    opts.hookEnabled = m_hookEnabled;
+    opts.beatDropSec = m_beatDropSec;
     opts.transitionSfx = m_transitionSfx;
     opts.transitionSfxPath = m_transitionSfxPath;
     opts.sfxVolume = m_sfxVolume;
@@ -6406,6 +6901,14 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
     opts.overlayPosition = m_overlayPosition;
     opts.overlayStyle = m_overlayStyle;
     opts.overlaySize = m_overlaySize;
+    opts.overlayTiming = m_overlayTiming;
+    opts.hookImagePath = m_hookImagePath;
+    opts.hookImageScale = m_hookImageScale;
+    opts.hookImageY = m_hookImageY;
+    opts.emblemPath = m_emblemPath;
+    opts.emblemOpacity = m_emblemOpacity;
+    opts.emblemScale = m_emblemScale;
+    opts.emblemTiming = m_emblemTiming;
     opts.subtitlePath = m_subtitlePath;
 
     opts.useHardwareEncode = allowHardwareEncode && m_useHardwareEncode && !m_hwEncoderName.isEmpty();
@@ -7128,6 +7631,8 @@ void Backend::clearAll() {
     m_transitionDuration = 0.30;
     m_photoMotion = "none";
     m_defaultPhotoDuration = 1.5;
+    m_hookEnabled = false;
+    m_beatDropSec = 2.5;
     m_transitionSfx = "none";
     m_transitionSfxPath.clear();
     m_sfxVolume = 0.75;
@@ -7212,6 +7717,14 @@ void Backend::clearAll() {
     m_overlayPosition = "bottom";
     m_overlayStyle = "pill";
     m_overlaySize = "medium";
+    m_overlayTiming = "full";
+    m_hookImagePath.clear();
+    m_hookImageScale = 0.28;
+    m_hookImageY = 0.66;
+    m_emblemPath.clear();
+    m_emblemOpacity = 0.78;
+    m_emblemScale = 0.34;
+    m_emblemTiming = "drop";
     m_subtitlePath.clear();
     m_useHardwareEncode = false;
     m_exportFormat = "mp4";
