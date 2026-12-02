@@ -68,6 +68,12 @@ QVariantMap EditRecipes::defaultSettings() {
     s.insert("freezeEndSec", 0.0);
     s.insert("stabilizeVideo", false);
     s.insert("useHardwareEncode", false);
+    s.insert("clipTransition", QString("cut"));
+    s.insert("transitionDuration", 0.30);
+    s.insert("photoMotion", QString("none"));
+    s.insert("defaultPhotoDuration", 1.5);
+    s.insert("transitionSfx", QString("none"));
+    s.insert("sfxVolume", 0.75);
     return s;
 }
 
@@ -150,6 +156,18 @@ QVariantMap EditRecipes::sanitizeSettings(const QVariantMap &raw) {
     s.insert("freezeEndSec", std::clamp(raw.value("freezeEndSec", 0.0).toDouble(), 0.0, 3.0));
     s.insert("stabilizeVideo", raw.value("stabilizeVideo", false).toBool());
     s.insert("useHardwareEncode", raw.value("useHardwareEncode", false).toBool());
+
+    const QString trans = raw.value("clipTransition", "cut").toString();
+    s.insert("clipTransition", Backend::isValidTransition(trans) ? trans : QString("cut"));
+    s.insert("transitionDuration", std::clamp(raw.value("transitionDuration", 0.30).toDouble(), 0.15, 0.60));
+
+    const QString pmot = raw.value("photoMotion", "none").toString();
+    s.insert("photoMotion", Backend::isValidPhotoMotion(pmot) ? pmot : QString("none"));
+    s.insert("defaultPhotoDuration", std::clamp(raw.value("defaultPhotoDuration", 1.5).toDouble(), 0.15, 15.0));
+
+    const QString tsfx = raw.value("transitionSfx", "none").toString();
+    s.insert("transitionSfx", (Backend::isValidSfxType(tsfx) && tsfx != "custom") ? tsfx : QString("none"));
+    s.insert("sfxVolume", std::clamp(raw.value("sfxVolume", 0.75).toDouble(), 0.0, 1.0));
     return s;
 }
 
@@ -249,6 +267,24 @@ QString EditRecipes::buildSummary(const QVariantMap &s) {
         parts << tr("Freeze");
     if (s.value("stabilizeVideo").toBool())
         parts << tr("Stab");
+    const QString trans = s.value("clipTransition", "cut").toString();
+    if (trans == "crossfade") parts << tr("Crossfade");
+    else if (trans == "flash") parts << tr("Flash");
+    else if (trans == "fadeblack") parts << tr("Dip Black");
+    else if (trans == "zoom") parts << tr("Zoom");
+    else if (trans == "whip_left") parts << tr("Whip Left");
+    else if (trans == "whip_right") parts << tr("Whip Right");
+    else if (trans == "glitch") parts << tr("Glitch");
+
+    const QString pmot = s.value("photoMotion", "none").toString();
+    if (pmot == "ken_burns") parts << tr("Ken Burns");
+    else if (pmot == "zoom_punch") parts << tr("Zoom Punch");
+    else if (pmot == "alternating_pan") parts << tr("Alt Pan");
+
+    const QString tsfx = s.value("transitionSfx", "none").toString();
+    if (tsfx != "none" && !tsfx.isEmpty())
+        parts << tr("SFX");
+
     if (s.value("useHardwareEncode").toBool())
         parts << "GPU";
 
@@ -329,6 +365,20 @@ QVariantList EditRecipes::builtInRecipes() const {
         {"audioEffect", QString("slowed_reverb")}
     }));
 
+    list.append(makeBuiltIn("builtin-beat-sync-photo", tr("Beat-Sync Photo Edit"), {
+        {"aspectRatio", QString("9:16")},
+        {"reframeMode", QString("crop")},
+        {"clipTransition", QString("flash")},
+        {"transitionDuration", 0.25},
+        {"photoMotion", QString("zoom_punch")},
+        {"defaultPhotoDuration", 0.5},
+        {"transitionSfx", QString("whoosh")},
+        {"sfxVolume", 0.75},
+        {"colorPreset", QString("vivid")},
+        {"vignette", true},
+        {"normalizeLoudness", true}
+    }));
+
     return list;
 }
 
@@ -391,6 +441,12 @@ QString EditRecipes::saveFromBackend(const QString &name, Backend *backend) {
     settings.insert("freezeEndSec", backend->freezeEndSec());
     settings.insert("stabilizeVideo", backend->stabilizeVideo());
     settings.insert("useHardwareEncode", backend->useHardwareEncode());
+    settings.insert("clipTransition", backend->clipTransition());
+    settings.insert("transitionDuration", backend->transitionDuration());
+    settings.insert("photoMotion", backend->photoMotion());
+    settings.insert("defaultPhotoDuration", backend->defaultPhotoDuration());
+    settings.insert("transitionSfx", backend->transitionSfx());
+    settings.insert("sfxVolume", backend->sfxVolume());
     settings = sanitizeSettings(settings);
 
     for (int i = 0; i < m_userRecipes.size(); ++i) {
@@ -457,6 +513,8 @@ QString EditRecipes::findRecipeId(const QString &nameOrId) const {
         return "builtin-vhs";
     if (lower == "slowed + reverb vibe" || lower == "slowed-reverb")
         return "builtin-slowed-reverb";
+    if (lower == "beat-sync photo edit" || lower == "beat-sync-photo" || lower == "photo-edit")
+        return "builtin-beat-sync-photo";
     return {};
 }
 
@@ -532,6 +590,17 @@ bool EditRecipes::applyToBackend(const QString &id, Backend *backend) const {
 
     const bool wantHw = foundSettings.value("useHardwareEncode").toBool();
     backend->setUseHardwareEncode(wantHw && backend->hwEncoderAvailable());
+
+    backend->setClipTransition(foundSettings.value("clipTransition", "cut").toString());
+    backend->setTransitionDuration(foundSettings.value("transitionDuration", 0.30).toDouble());
+    backend->setPhotoMotion(foundSettings.value("photoMotion", "none").toString());
+    const double photoDur = foundSettings.value("defaultPhotoDuration", 1.5).toDouble();
+    if (backend->hasPhotos() && std::abs(photoDur - 1.5) > 0.01)
+        backend->applyUniformPhotoDuration(photoDur);
+    else
+        backend->setDefaultPhotoDuration(photoDur);
+    backend->setTransitionSfx(foundSettings.value("transitionSfx", "none").toString());
+    backend->setSfxVolume(foundSettings.value("sfxVolume", 0.75).toDouble());
     backend->endEditGroup();
 
     return true;

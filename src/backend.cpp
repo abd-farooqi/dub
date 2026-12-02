@@ -24,6 +24,34 @@ bool isVideoSuffix(const QString &suffix) {
     return exts.contains(suffix.toLower());
 }
 
+bool isImageSuffix(const QString &suffix) {
+    static const QStringList exts{"jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"};
+    return exts.contains(suffix.toLower());
+}
+
+bool anyClipIsImage(const ExportOptions &opts) {
+    for (bool img : opts.clipIsImage) {
+        if (img)
+            return true;
+    }
+    if (opts.clipIsImage.isEmpty()) {
+        for (const QString &p : opts.clipPaths) {
+            if (Backend::isImagePath(p))
+                return true;
+        }
+        if (opts.clipPaths.isEmpty() && Backend::isImagePath(opts.videoPath))
+            return true;
+    }
+    return false;
+}
+
+double pairFadeDuration(double durA, double durB, double requestedDur) {
+    const double safeA = durA > 0.05 ? durA : 1.0;
+    const double safeB = durB > 0.05 ? durB : 1.0;
+    const double maxSafe = std::max(0.05, std::min(safeA, safeB) * 0.45);
+    return std::min(std::clamp(requestedDur, 0.10, 0.60), maxSafe);
+}
+
 QString findToolExecutable(const QString &name) {
     const QString inPath = QStandardPaths::findExecutable(name);
     if (!inPath.isEmpty())
@@ -392,45 +420,269 @@ bool testEncoderLaunch(const QString &ffmpegBin, const QStringList &extraArgs) {
     return proc.waitForFinished(4000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 
-double computeCrossfadeDuration(const QList<double> &clipDurations) {
-    if (clipDurations.size() < 2)
-        return 0.0;
-    double minDur = 1e9;
-    for (double d : clipDurations) {
-        if (d > 0.0)
-            minDur = std::min(minDur, d);
+struct ResolvedSfxEvent {
+    QString type;
+    double timestamp = 0.0;
+    double volume = 0.75;
+    QString customPath;
+};
+
+QString buildSynthesizedSfxSource(const QString &type) {
+    if (type == "whoosh") {
+        return "anoisesrc=c=pink:r=44100:d=0.35,bandpass=f=900:w=1200,"
+               "afade=t=in:st=0:d=0.14,afade=t=out:st=0.14:d=0.21,volume=1.4";
     }
-    if (minDur > 1e8)
-        return 0.5;
-    return std::clamp(minDur * 0.4, 0.1, 0.5);
+    if (type == "bass_drop") {
+        return "aevalsrc='0.9*sin(2*PI*(38*t+92*0.14*(1-exp(-t/0.14))))*exp(-t*6.5)':s=44100:d=0.45";
+    }
+    if (type == "flash_pop") {
+        return "aevalsrc='0.7*sin(2*PI*(1200*t-3000*t*t))*exp(-t*28)+0.35*sin(2*PI*2400*t)*exp(-t*40)':s=44100:d=0.18";
+    }
+    if (type == "shutter") {
+        return "anoisesrc=c=white:r=44100:d=0.12,highpass=f=1400,lowpass=f=6500,"
+               "volume='if(lt(t,0.025),exp(-t*120),if(between(t,0.045,0.085),0.85*exp(-(t-0.045)*110),0))':eval=frame";
+    }
+    if (type == "riser") {
+        return "anoisesrc=c=pink:r=44100:d=0.55,bandpass=f=1600:w=1800,"
+               "afade=t=in:st=0:d=0.48:curve=exp,afade=t=out:st=0.48:d=0.07,volume=1.3";
+    }
+    return {};
 }
 
-// Builds multi-clip video (+ optional audio) stitch preamble filtergraph segments.
+QList<ResolvedSfxEvent> collectSfxEvents(const ExportOptions &opts, double finalDur) {
+    QList<ResolvedSfxEvent> events;
+    const bool trimmed = opts.videoDuration > 0.1 &&
+        (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
+    const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
+    const double maxDur = finalDur > 0.1 ? finalDur : std::max(1.0, opts.videoDuration);
+
+    if (opts.transitionSfx != "none" && !opts.transitionSfx.isEmpty() &&
+        opts.sfxVolume > 0.005 && opts.clipPaths.size() >= 2) {
+        const bool customOk = (opts.transitionSfx != "custom") || !opts.transitionSfxPath.trimmed().isEmpty();
+        if (customOk) {
+            const QList<double> cuts = Backend::computeTransitionTimestamps(opts);
+            const int cap = std::min(static_cast<int>(cuts.size()), 60);
+            for (int i = 0; i < cap; ++i) {
+                double relT = cuts.at(i) - trimStart;
+                if (relT < -0.05 || relT > maxDur - 0.02)
+                    continue;
+                if (opts.transitionSfx == "riser")
+                    relT = std::max(0.0, relT - 0.45);
+                else if (opts.transitionSfx == "whoosh")
+                    relT = std::max(0.0, relT - 0.12);
+                else
+                    relT = std::max(0.0, relT);
+                events.append({opts.transitionSfx, relT, std::clamp(opts.sfxVolume, 0.0, 1.0),
+                               opts.transitionSfxPath.trimmed()});
+            }
+        }
+    }
+
+    for (const SfxHit &hit : opts.sfxHits) {
+        if (hit.volume <= 0.005 || hit.type == "none" || hit.type.isEmpty())
+            continue;
+        if (hit.type == "custom" && hit.customPath.trimmed().isEmpty())
+            continue;
+        const double relT = hit.timestamp - trimStart;
+        if (relT < -0.05 || relT > maxDur - 0.02)
+            continue;
+        events.append({hit.type, std::max(0.0, relT), std::clamp(hit.volume, 0.0, 1.0),
+                       hit.customPath.trimmed()});
+    }
+    return events;
+}
+
+QHash<QString, int> appendCustomSfxInputs(QStringList &args, const QList<ResolvedSfxEvent> &events,
+                                          int *nextInputIdx) {
+    QHash<QString, int> pathToIdx;
+    for (const ResolvedSfxEvent &ev : events) {
+        if (ev.type == "custom" && !ev.customPath.isEmpty() && !pathToIdx.contains(ev.customPath)) {
+            args << "-i" << ev.customPath;
+            pathToIdx.insert(ev.customPath, (*nextInputIdx)++);
+        }
+    }
+    return pathToIdx;
+}
+
+void appendSfxMixGraph(QStringList &fcParts, const QList<ResolvedSfxEvent> &events,
+                       const QHash<QString, int> &customInputMap,
+                       const QString &baseAudioLabel, const QString &outLabel,
+                       double finalDur) {
+    if (events.isEmpty())
+        return;
+
+    // Count how many times each custom SFX input is referenced so we can asplit it cleanly.
+    QHash<int, int> customUseCount;
+    for (const ResolvedSfxEvent &ev : events) {
+        if (ev.type == "custom" && customInputMap.contains(ev.customPath))
+            customUseCount[customInputMap.value(ev.customPath)] += 1;
+    }
+
+    for (auto it = customUseCount.cbegin(); it != customUseCount.cend(); ++it) {
+        if (it.value() > 1) {
+            QStringList splitLabels;
+            for (int k = 0; k < it.value(); ++k)
+                splitLabels << QString("[csfx_%1_%2]").arg(it.key()).arg(k);
+            fcParts << QString("[%1:a:0]asplit=%2%3").arg(it.key()).arg(it.value()).arg(splitLabels.join(""));
+        }
+    }
+
+    QHash<int, int> customCursor;
+    QStringList sfxLabels;
+    for (int i = 0; i < events.size(); ++i) {
+        const ResolvedSfxEvent &ev = events.at(i);
+        const QString lbl = QString("[sfx_ev_%1]").arg(i);
+        const int delayMs = std::max(0, static_cast<int>(std::lround(ev.timestamp * 1000.0)));
+        QStringList tail;
+        tail << "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+        tail << QString("volume=%1").arg(ev.volume, 0, 'f', 3);
+        if (delayMs > 0)
+            tail << QString("adelay=%1:all=1").arg(delayMs);
+
+        if (ev.type == "custom" && customInputMap.contains(ev.customPath)) {
+            const int inIdx = customInputMap.value(ev.customPath);
+            const QString srcLbl = (customUseCount.value(inIdx) > 1)
+                ? QString("[csfx_%1_%2]").arg(inIdx).arg(customCursor[inIdx]++)
+                : QString("[%1:a:0]").arg(inIdx);
+            fcParts << QString("%1atrim=duration=2.0,asetpts=PTS-STARTPTS,%2%3")
+                           .arg(srcLbl, tail.join(','), lbl);
+            sfxLabels << lbl;
+        } else {
+            const QString synth = buildSynthesizedSfxSource(ev.type);
+            if (!synth.isEmpty()) {
+                fcParts << QString("%1,%2%3").arg(synth, tail.join(','), lbl);
+                sfxLabels << lbl;
+            }
+        }
+    }
+
+    if (sfxLabels.isEmpty()) {
+        if (!baseAudioLabel.isEmpty() && baseAudioLabel != outLabel)
+            fcParts << QString("%1anull%2").arg(baseAudioLabel, outLabel);
+        return;
+    }
+
+    QString baseLbl = baseAudioLabel;
+    if (baseLbl.isEmpty()) {
+        const double safeDur = std::max(0.2, finalDur);
+        fcParts << QString("anullsrc=r=44100:cl=stereo,atrim=duration=%1,asetpts=PTS-STARTPTS[sfx_base]")
+                       .arg(safeDur, 0, 'f', 3);
+        baseLbl = "[sfx_base]";
+    }
+
+    fcParts << QString("%1%2amix=inputs=%3:duration=first:dropout_transition=0:normalize=0%4")
+                   .arg(baseLbl, sfxLabels.join(""))
+                   .arg(1 + sfxLabels.size())
+                   .arg(outLabel);
+}
+
+QString buildPhotoClipFilter(int clipIndex, double dur, int targetW, int targetH,
+                             const QString &photoMotion, const QString &outLabel) {
+    const QString scaleCrop = QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
+                                      "crop=%2:%3,setsar=1")
+                                  .arg(clipIndex).arg(targetW).arg(targetH);
+    const QString mot = photoMotion.trimmed();
+    if (mot.isEmpty() || mot == "none") {
+        return QString("%1,fps=30,settb=AVTB,format=yuv420p%2").arg(scaleCrop, outLabel);
+    }
+
+    const int frames = std::max(2, static_cast<int>(std::lround(std::max(0.15, dur) * 30.0)));
+    const int denom = std::max(1, frames - 1);
+    QString zp;
+    if (mot == "ken_burns") {
+        if (clipIndex % 2 == 0) {
+            zp = QString("zoompan=z='1.0+0.14*(on/%1)':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+        } else {
+            zp = QString("zoompan=z='1.14-0.14*(on/%1)':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+        }
+    } else if (mot == "zoom_punch") {
+        const double punchFrames = std::max(2.0, frames * 0.35);
+        zp = QString("zoompan=z='1.04+0.18*pow(max(0,1-on/%1),2)':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                 .arg(punchFrames, 0, 'f', 2).arg(frames).arg(targetW).arg(targetH);
+    } else if (mot == "alternating_pan") {
+        if (clipIndex % 2 == 0) {
+            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*(on/%1)':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+        } else {
+            zp = QString("zoompan=z='1.14':x='(iw-iw/zoom)*(1-on/%1)':y='(ih-ih/zoom)/2':d=%2:s=%3x%4:fps=30")
+                     .arg(denom).arg(frames).arg(targetW).arg(targetH);
+        }
+    } else {
+        return QString("%1,fps=30,settb=AVTB,format=yuv420p%2").arg(scaleCrop, outLabel);
+    }
+    return QString("%1,%2,settb=AVTB,format=yuv420p%3").arg(scaleCrop, zp, outLabel);
+}
+
+void appendClipInputs(QStringList &args, const ExportOptions &opts, int *nextInputIdx) {
+    const QStringList paths = opts.clipPaths.isEmpty() ? QStringList{opts.videoPath} : opts.clipPaths;
+    const bool useZoompan = (!opts.photoMotion.isEmpty() && opts.photoMotion != "none");
+    for (int i = 0; i < paths.size(); ++i) {
+        const QString &cp = paths.at(i);
+        const bool isImg = (i < opts.clipIsImage.size())
+            ? opts.clipIsImage.at(i)
+            : Backend::isImagePath(cp);
+        const double dur = (i < opts.clipDurations.size() && opts.clipDurations.at(i) > 0.05)
+            ? opts.clipDurations.at(i)
+            : (opts.videoDuration > 0.05 ? opts.videoDuration : 1.5);
+        if (isImg && !useZoompan) {
+            args << "-loop" << "1" << "-framerate" << "30"
+                 << "-t" << QString::number(dur, 'f', 3) << "-i" << cp;
+        } else {
+            args << "-i" << cp;
+        }
+        if (nextInputIdx)
+            (*nextInputIdx)++;
+    }
+}
+
+// Builds multi-clip / photo-montage video (+ optional audio) stitch preamble filtergraph segments.
 // Populates vOutLabel and (if includeAudio) aOutLabel.
 QStringList buildMultiClipPreamble(const ExportOptions &opts, bool includeAudio,
                                    QString *vOutLabel, QString *aOutLabel) {
     QStringList segs;
-    const int n = opts.clipPaths.size();
-    const int targetW = makeEven(opts.videoWidth > 0 ? opts.videoWidth : 1280);
-    const int targetH = makeEven(opts.videoHeight > 0 ? opts.videoHeight : 720);
-    const bool useCrossfade = (opts.clipTransition == "crossfade");
-    const double fadeD = useCrossfade ? computeCrossfadeDuration(opts.clipDurations) : 0.0;
+    const QStringList paths = opts.clipPaths.isEmpty() ? QStringList{opts.videoPath} : opts.clipPaths;
+    const int n = paths.size();
+    const bool hasPhoto = anyClipIsImage(opts);
+    int targetW = makeEven(opts.videoWidth > 0 ? opts.videoWidth : 1280);
+    int targetH = makeEven(opts.videoHeight > 0 ? opts.videoHeight : 720);
+    if (hasPhoto)
+        Backend::computePhotoCanvasSize(targetW, targetH, &targetW, &targetH);
+
+    const QString xfadeName = Backend::xfadeNameForTransition(opts.clipTransition);
+    const bool useXfade = (n >= 2 && !xfadeName.isEmpty());
 
     QStringList vIns;
     QStringList aIns;
+    QList<double> effDurs;
+    effDurs.reserve(n);
     for (int i = 0; i < n; ++i) {
         const QString cv = QString("[cv%1]").arg(i);
-        segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=decrease,"
-                        "pad=%2:%3:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,settb=AVTB,format=yuv420p%4")
-                    .arg(i).arg(targetW).arg(targetH).arg(cv);
+        const bool isImg = (i < opts.clipIsImage.size())
+            ? opts.clipIsImage.at(i)
+            : Backend::isImagePath(paths.at(i));
+        const double dur = (i < opts.clipDurations.size() && opts.clipDurations.at(i) > 0.05)
+            ? opts.clipDurations.at(i)
+            : (opts.videoDuration > 0.05 ? opts.videoDuration : 1.5);
+        effDurs.append(dur);
+
+        if (isImg) {
+            segs << buildPhotoClipFilter(i, dur, targetW, targetH, opts.photoMotion, cv);
+        } else if (hasPhoto) {
+            segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=increase,"
+                            "crop=%2:%3,setsar=1,fps=30,settb=AVTB,format=yuv420p%4")
+                        .arg(i).arg(targetW).arg(targetH).arg(cv);
+        } else {
+            segs << QString("[%1:v:0]scale=%2:%3:force_original_aspect_ratio=decrease,"
+                            "pad=%2:%3:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,settb=AVTB,format=yuv420p%4")
+                        .arg(i).arg(targetW).arg(targetH).arg(cv);
+        }
         vIns << cv;
 
         if (includeAudio) {
             const QString ca = QString("[ca%1]").arg(i);
-            const bool hasA = (i < opts.clipHasAudio.size()) ? opts.clipHasAudio.at(i) : opts.videoHasAudio;
-            const double dur = (i < opts.clipDurations.size() && opts.clipDurations.at(i) > 0.05)
-                ? opts.clipDurations.at(i)
-                : 1.0;
+            const bool hasA = !isImg && ((i < opts.clipHasAudio.size()) ? opts.clipHasAudio.at(i) : opts.videoHasAudio);
             if (hasA) {
                 segs << QString("[%1:a:0]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo%2")
                             .arg(i).arg(ca);
@@ -444,27 +696,30 @@ QStringList buildMultiClipPreamble(const ExportOptions &opts, bool includeAudio,
 
     QString vCur;
     QString aCur;
-    if (useCrossfade && n >= 2) {
-        double runningDur = (opts.clipDurations.size() > 0 && opts.clipDurations.at(0) > 0.0)
-            ? opts.clipDurations.at(0) : 1.0;
+    if (n == 1) {
+        vCur = vIns.at(0);
+        if (includeAudio)
+            aCur = aIns.at(0);
+    } else if (useXfade) {
+        double runningDur = effDurs.at(0);
         vCur = vIns.at(0);
         for (int i = 1; i < n; ++i) {
+            const double fadeD = pairFadeDuration(effDurs.at(i - 1), effDurs.at(i), opts.transitionDuration);
             const double offset = std::max(0.0, runningDur - fadeD);
             const QString nextV = (i == n - 1) ? QString("[vjoined]") : QString("[vx%1]").arg(i);
-            segs << QString("%1%2xfade=transition=fade:duration=%3:offset=%4%5")
-                        .arg(vCur, vIns.at(i))
+            segs << QString("%1%2xfade=transition=%3:duration=%4:offset=%5%6")
+                        .arg(vCur, vIns.at(i), xfadeName)
                         .arg(fadeD, 0, 'f', 3)
                         .arg(offset, 0, 'f', 3)
                         .arg(nextV);
             vCur = nextV;
-            const double nextDur = (i < opts.clipDurations.size() && opts.clipDurations.at(i) > 0.0)
-                ? opts.clipDurations.at(i) : 1.0;
-            runningDur = offset + nextDur;
+            runningDur = offset + effDurs.at(i);
         }
 
         if (includeAudio) {
             aCur = aIns.at(0);
             for (int i = 1; i < n; ++i) {
+                const double fadeD = pairFadeDuration(effDurs.at(i - 1), effDurs.at(i), opts.transitionDuration);
                 const QString nextA = (i == n - 1) ? QString("[ajoined]") : QString("[ax%1]").arg(i);
                 segs << QString("%1%2acrossfade=d=%3:c1=tri:c2=tri%4")
                             .arg(aCur, aIns.at(i))
@@ -663,7 +918,8 @@ QStringList buildPostAudioFilters(const ExportOptions &opts, double finalDur) {
 // Appends the mixed original+new audio filtergraph (with optional sidechain auto-ducking).
 void appendMixAudioGraph(QStringList &fcParts, const ExportOptions &opts,
                          const QString &origRef, int audioInputIdx,
-                         double finalDur, const QStringList &postAudioFilters) {
+                         double finalDur, const QStringList &postAudioFilters,
+                         const QString &outLabel = "[aout]") {
     if (opts.autoDuck) {
         fcParts << buildOrigAudioGraphImpl(
             opts, origRef, "[orig_fmt]", opts.originalVolume,
@@ -680,7 +936,7 @@ void appendMixAudioGraph(QStringList &fcParts, const ExportOptions &opts,
         QString mixExpr = "[orig_mix][newa_duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0";
         if (!postAudioFilters.isEmpty())
             mixExpr += "," + postAudioFilters.join(',');
-        mixExpr += "[aout]";
+        mixExpr += outLabel;
         fcParts << mixExpr;
     } else {
         fcParts << buildOrigAudioGraphImpl(opts, origRef, "[orig]", opts.originalVolume, {}, true);
@@ -688,7 +944,7 @@ void appendMixAudioGraph(QStringList &fcParts, const ExportOptions &opts,
         QString mixExpr = "[orig][newa]amix=inputs=2:duration=first:dropout_transition=0:normalize=0";
         if (!postAudioFilters.isEmpty())
             mixExpr += "," + postAudioFilters.join(',');
-        mixExpr += "[aout]";
+        mixExpr += outLabel;
         fcParts << mixExpr;
     }
 }
@@ -1016,6 +1272,37 @@ Backend::Backend(FilePicker *picker, const QString &downloadsDir, QObject *paren
         emit waveformChanged();
     });
 
+    // Async audio beat detection for 1-click beat-sync montage cuts.
+    connect(&m_beatProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        if (!m_detectingBeats)
+            return;
+        m_detectingBeats = false;
+        if (code != 0 || status != QProcess::NormalExit) {
+            m_errorText = tr("Beat detection failed (exit code %1).").arg(code);
+            emit beatsChanged();
+            emit stateChanged();
+            return;
+        }
+        const QByteArray rawPcm = m_beatProcess.readAllStandardOutput();
+        const QList<double> beats = detectBeatsFromPcm(rawPcm, 4000, 0.28, 60.0);
+        if (beats.isEmpty()) {
+            m_statusText = tr("No clear beats detected — try a tempo preset.");
+            emit beatsChanged();
+            emit stateChanged();
+            return;
+        }
+        applyDetectedBeats(beats);
+    });
+
+    connect(&m_beatProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+        if (!m_detectingBeats)
+            return;
+        m_detectingBeats = false;
+        m_errorText = tr("Failed to launch ffmpeg.");
+        emit beatsChanged();
+        emit stateChanged();
+    });
+
     // Async yt-dlp URL download.
     connect(&m_downloadProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
         const QString target = m_downloadTarget;
@@ -1139,6 +1426,7 @@ Backend::~Backend() {
     stopProc(m_exportProcess);
     stopProc(m_previewProcess);
     stopProc(m_waveformProcess);
+    stopProc(m_beatProcess);
     stopProc(m_downloadProcess);
     stopProc(m_silenceProcess);
     stopProc(m_captionProcess);
@@ -1350,12 +1638,15 @@ bool Backend::canExport() const {
     if (!hasVideo() || m_exporting || m_downloading || !m_toolsAvailable)
         return false;
     if (m_exportFormat == "audio")
-        return hasAudio() || m_videoHasAudio;
+        return hasAudio() || m_videoHasAudio || !m_sfxHits.isEmpty() ||
+               (m_transitionSfx != "none" && m_clips.size() >= 2);
     if (m_exportFormat != "mp4" || m_targetSizeMb > 0)
         return true;
     const bool hasAudioFx = m_cleanSpeech || m_audioEffect != "none" || m_audioPitch != 0 ||
                             std::abs(m_audioBass) > 0.1 || std::abs(m_audioTreble) > 0.1;
-    return hasAudio() || hasActiveVideoEdits() || hasAudioFx || m_removeSilence || m_clips.size() > 1;
+    const bool hasSfx = !m_sfxHits.isEmpty() || (m_transitionSfx != "none" && m_clips.size() >= 2);
+    return hasAudio() || hasActiveVideoEdits() || hasAudioFx || hasSfx || m_removeSilence ||
+           m_clips.size() > 1 || hasPhotos();
 }
 
 // --- Progress parsing helpers ---
@@ -1574,11 +1865,11 @@ QList<TimeRange> Backend::parseSilenceDetectOutput(const QString &stderrText, do
 QStringList Backend::buildSilenceDetectArgs() const {
     QStringList args{"-hide_banner", "-v", "info"};
     if (m_clips.size() >= 2) {
-        for (const ClipItem &c : m_clips)
-            args << "-i" << c.path;
         ExportOptions opts = currentExportOptions({});
+        appendClipInputs(args, opts, nullptr);
         QString vLbl, aLbl;
         QStringList segs = buildMultiClipPreamble(opts, true, &vLbl, &aLbl);
+        segs << QString("%1nullsink").arg(vLbl);
         segs << QString("%1silencedetect=noise=-30dB:d=0.45[adet]").arg(aLbl);
         args << "-filter_complex" << segs.join(';')
              << "-map" << "[adet]" << "-f" << "null" << "-";
@@ -1703,6 +1994,15 @@ QString Backend::defaultOutputPath(const QString &videoPath, bool hasReplacement
 
 EditSnapshot Backend::captureSnapshot() const {
     EditSnapshot s;
+    s.clips = m_clips;
+    s.clipTransition = m_clipTransition;
+    s.transitionDuration = m_transitionDuration;
+    s.photoMotion = m_photoMotion;
+    s.defaultPhotoDuration = m_defaultPhotoDuration;
+    s.transitionSfx = m_transitionSfx;
+    s.transitionSfxPath = m_transitionSfxPath;
+    s.sfxVolume = m_sfxVolume;
+    s.sfxHits = m_sfxHits;
     s.masks = m_masks;
     s.effectLayers = m_effectLayers;
     s.videoTrimStart = m_videoTrimStart;
@@ -1770,7 +2070,20 @@ EditSnapshot Backend::captureSnapshot() const {
 void Backend::restoreSnapshot(const EditSnapshot &s) {
     const bool trimChangedFlag = (std::abs(m_videoTrimStart - s.videoTrimStart) > 0.005 ||
                                   std::abs(m_videoTrimEnd - s.videoTrimEnd) > 0.005);
+    const bool clipsChangedFlag = (m_clips.size() != s.clips.size()) ||
+                                  (m_clipTransition != s.clipTransition) ||
+                                  (std::abs(m_transitionDuration - s.transitionDuration) > 0.005);
     m_restoringSnapshot = true;
+    if (!s.clips.isEmpty() || m_clips.isEmpty())
+        m_clips = s.clips;
+    m_clipTransition = s.clipTransition;
+    m_transitionDuration = s.transitionDuration;
+    m_photoMotion = s.photoMotion;
+    m_defaultPhotoDuration = s.defaultPhotoDuration;
+    m_transitionSfx = s.transitionSfx;
+    m_transitionSfxPath = s.transitionSfxPath;
+    m_sfxVolume = s.sfxVolume;
+    m_sfxHits = s.sfxHits;
     m_masks = s.masks;
     m_effectLayers = s.effectLayers;
     m_videoTrimStart = s.videoTrimStart;
@@ -1832,11 +2145,17 @@ void Backend::restoreSnapshot(const EditSnapshot &s) {
     m_useHardwareEncode = s.useHardwareEncode;
     m_exportFormat = s.exportFormat;
     m_targetSizeMb = s.targetSizeMb;
+    if (!m_clips.isEmpty())
+        recalcClipsMetadata(false);
+    m_videoTrimStart = std::clamp(s.videoTrimStart, 0.0, m_videoDuration);
+    m_videoTrimEnd = std::clamp(s.videoTrimEnd, m_videoTrimStart, m_videoDuration);
     m_restoringSnapshot = false;
 
-    if (trimChangedFlag)
+    if (trimChangedFlag || clipsChangedFlag)
         invalidateSilenceAnalysis();
     invalidatePreviewCache();
+    emit clipsChanged();
+    emit sfxHitsChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
     emit masksChanged();
@@ -1908,7 +2227,205 @@ void Backend::redo() {
     restoreSnapshot(next);
 }
 
-// --- Multi-Clip Joiner ---
+// --- Multi-Clip & Photo Montage Sequence ---
+
+bool Backend::isImagePath(const QString &path) {
+    return isImageSuffix(QFileInfo(path).suffix());
+}
+
+bool Backend::isValidTransition(const QString &transition) {
+    static const QStringList valid{
+        "cut", "crossfade", "flash", "fadeblack", "zoom", "whip_left", "whip_right", "glitch"
+    };
+    return valid.contains(transition);
+}
+
+bool Backend::isValidPhotoMotion(const QString &motion) {
+    static const QStringList valid{"none", "ken_burns", "zoom_punch", "alternating_pan"};
+    return valid.contains(motion);
+}
+
+bool Backend::isValidSfxType(const QString &type) {
+    static const QStringList valid{"none", "whoosh", "bass_drop", "flash_pop", "shutter", "riser", "custom"};
+    return valid.contains(type);
+}
+
+QString Backend::xfadeNameForTransition(const QString &transition) {
+    if (transition == "crossfade") return "fade";
+    if (transition == "flash") return "fadewhite";
+    if (transition == "fadeblack") return "fadeblack";
+    if (transition == "zoom") return "zoomin";
+    if (transition == "whip_left") return "slideleft";
+    if (transition == "whip_right") return "slideright";
+    if (transition == "glitch") return "pixelize";
+    return {};
+}
+
+void Backend::computePhotoCanvasSize(int firstW, int firstH, int *outW, int *outH) {
+    int w = firstW;
+    int h = firstH;
+    if (w <= 0 || h <= 0) {
+        w = 1080;
+        h = 1920;
+    } else if (h > w) {
+        // Portrait photo: snap 9:16-ish high-res photos to 1080x1920, otherwise clamp to fit 1080x1920.
+        const double ar = static_cast<double>(w) / static_cast<double>(h);
+        if ((w >= 1080 || h >= 1920) && std::abs(ar - 9.0 / 16.0) < 0.03) {
+            w = 1080;
+            h = 1920;
+        } else if (w > 1080 || h > 1920) {
+            const double scale = std::min(1080.0 / w, 1920.0 / h);
+            w = static_cast<int>(std::lround(w * scale));
+            h = static_cast<int>(std::lround(h * scale));
+        }
+    } else if (w > h) {
+        // Landscape photo: snap 16:9-ish high-res photos to 1920x1080, otherwise clamp to fit 1920x1080.
+        const double ar = static_cast<double>(w) / static_cast<double>(h);
+        if ((w >= 1920 || h >= 1080) && std::abs(ar - 16.0 / 9.0) < 0.03) {
+            w = 1920;
+            h = 1080;
+        } else if (w > 1920 || h > 1080) {
+            const double scale = std::min(1920.0 / w, 1080.0 / h);
+            w = static_cast<int>(std::lround(w * scale));
+            h = static_cast<int>(std::lround(h * scale));
+        }
+    } else {
+        // Square photo: clamp to max 1080x1080.
+        if (w > 1080) {
+            w = 1080;
+            h = 1080;
+        }
+    }
+    if (outW) *outW = makeEven(w);
+    if (outH) *outH = makeEven(h);
+}
+
+QList<double> Backend::computeTransitionTimestamps(const ExportOptions &opts) {
+    QList<double> cuts;
+    const int n = opts.clipPaths.size();
+    if (n < 2)
+        return cuts;
+
+    const bool useXfade = !xfadeNameForTransition(opts.clipTransition).isEmpty();
+    auto durAt = [&](int idx) -> double {
+        if (idx >= 0 && idx < opts.clipDurations.size() && opts.clipDurations.at(idx) > 0.05)
+            return opts.clipDurations.at(idx);
+        return 1.5;
+    };
+
+    double running = durAt(0);
+    for (int i = 1; i < n; ++i) {
+        const double nextDur = durAt(i);
+        if (useXfade) {
+            const double fadeD = pairFadeDuration(durAt(i - 1), nextDur, opts.transitionDuration);
+            const double offset = std::max(0.0, running - fadeD);
+            cuts.append(offset + fadeD * 0.5);
+            running = offset + nextDur;
+        } else {
+            cuts.append(running);
+            running += nextDur;
+        }
+    }
+    return cuts;
+}
+
+QList<double> Backend::detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
+                                          double minIntervalSec, double maxDurationSec) {
+    QList<double> beats;
+    const int totalSamples = pcm16.size() / 2;
+    if (totalSamples <= 0 || sampleRate <= 0)
+        return beats;
+
+    const int hop = std::max(1, sampleRate / 50); // 20ms analysis frames
+    const int maxSamples = (maxDurationSec > 0.1)
+        ? std::min(totalSamples, static_cast<int>(std::llround(maxDurationSec * sampleRate)))
+        : totalSamples;
+    const int frameCount = maxSamples / hop;
+    if (frameCount < 4)
+        return beats;
+
+    QVector<double> energy(frameCount, 0.0);
+    const char *data = pcm16.constData();
+    double globalMaxE = 0.0;
+    for (int f = 0; f < frameCount; ++f) {
+        double sumSq = 0.0;
+        const int base = f * hop;
+        for (int s = 0; s < hop; ++s) {
+            qint16 sample = 0;
+            std::memcpy(&sample, data + (base + s) * 2, sizeof(qint16));
+            const double v = static_cast<double>(sample) / 32768.0;
+            sumSq += v * v;
+        }
+        const double rms = std::sqrt(sumSq / hop);
+        energy[f] = rms;
+        if (rms > globalMaxE)
+            globalMaxE = rms;
+    }
+
+    if (globalMaxE < 1e-4)
+        return beats;
+
+    QVector<double> onset(frameCount, 0.0);
+    onset[0] = energy[0];
+    for (int f = 1; f < frameCount; ++f)
+        onset[f] = std::max(0.0, energy[f] - energy[f - 1]);
+
+    const int winHalf = 20; // +-0.40s adaptive local window
+    const double safeMinInterval = std::max(0.12, minIntervalSec);
+    double lastPeakStrength = -1.0;
+
+    for (int f = 1; f + 1 < frameCount; ++f) {
+        if (energy[f] < 0.12 * globalMaxE)
+            continue;
+        const double o = onset[f];
+        if (o <= 0.0 || o < onset[f - 1] || o < onset[f + 1] || (o == onset[f - 1] && o == onset[f + 1]))
+            continue;
+
+        const int wStart = std::max(0, f - winHalf);
+        const int wEnd = std::min(frameCount - 1, f + winHalf);
+        const int count = wEnd - wStart + 1;
+        double sum = 0.0;
+        for (int k = wStart; k <= wEnd; ++k)
+            sum += onset[k];
+        const double mean = sum / count;
+        double varSum = 0.0;
+        for (int k = wStart; k <= wEnd; ++k) {
+            const double diff = onset[k] - mean;
+            varSum += diff * diff;
+        }
+        const double sd = std::sqrt(varSum / count);
+        const double threshold = mean + 1.10 * sd;
+        if (o <= threshold)
+            continue;
+
+        const double t = static_cast<double>(f * hop) / static_cast<double>(sampleRate);
+        if (beats.isEmpty() || (t - beats.last()) >= safeMinInterval) {
+            beats.append(t);
+            lastPeakStrength = o;
+        } else if (o > lastPeakStrength) {
+            beats.last() = t;
+            lastPeakStrength = o;
+        }
+    }
+    return beats;
+}
+
+bool Backend::hasPhotos() const {
+    for (const ClipItem &c : m_clips) {
+        if (c.isImage)
+            return true;
+    }
+    return false;
+}
+
+int Backend::photoCount() const {
+    int n = 0;
+    for (const ClipItem &c : m_clips) {
+        if (c.isImage)
+            ++n;
+    }
+    return n;
+}
 
 QVariantList Backend::clips() const {
     QVariantList out;
@@ -1921,6 +2438,8 @@ QVariantList Backend::clips() const {
         m.insert("width", c.width);
         m.insert("height", c.height);
         m.insert("hasAudio", c.hasAudio);
+        m.insert("isImage", c.isImage);
+        m.insert("thumbUrl", c.thumbUrl.isEmpty() && c.isImage ? QUrl::fromLocalFile(c.path) : c.thumbUrl);
         m.insert("resolution", (c.width > 0 && c.height > 0) ? QString("%1×%2").arg(c.width).arg(c.height) : QString());
         out.append(m);
     }
@@ -1935,16 +2454,304 @@ QStringList Backend::clipPaths() const {
     return out;
 }
 
+void Backend::setDefaultPhotoDuration(double seconds) {
+    const double clamped = std::clamp(seconds, 0.15, 15.0);
+    if (std::abs(clamped - m_defaultPhotoDuration) < 0.005)
+        return;
+    recordUndoSnapshot("defaultPhotoDur");
+    m_defaultPhotoDuration = clamped;
+    emit stateChanged();
+}
+
 void Backend::setClipTransition(const QString &transition) {
-    const QString norm = (transition == "crossfade") ? QString("crossfade") : QString("cut");
+    const QString norm = isValidTransition(transition) ? transition : QString("cut");
     if (m_clipTransition == norm)
         return;
+    recordUndoSnapshot();
     m_clipTransition = norm;
     recalcClipsMetadata(true);
     invalidatePreviewCache();
     emit stateChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
+}
+
+void Backend::setTransitionDuration(double seconds) {
+    const double clamped = std::clamp(seconds, 0.15, 0.60);
+    if (std::abs(clamped - m_transitionDuration) < 0.005)
+        return;
+    recordUndoSnapshot("transitionDur");
+    m_transitionDuration = clamped;
+    recalcClipsMetadata(true);
+    invalidatePreviewCache();
+    emit stateChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
+}
+
+void Backend::setPhotoMotion(const QString &motion) {
+    const QString norm = isValidPhotoMotion(motion) ? motion : QString("none");
+    if (m_photoMotion == norm)
+        return;
+    recordUndoSnapshot();
+    m_photoMotion = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setTransitionSfx(const QString &sfx) {
+    const QString norm = isValidSfxType(sfx) ? sfx : QString("none");
+    if (m_transitionSfx == norm)
+        return;
+    recordUndoSnapshot();
+    m_transitionSfx = norm;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setTransitionSfxPath(const QString &pathOrUrl) {
+    const QString norm = normalizePath(pathOrUrl);
+    if (norm.isEmpty()) {
+        clearTransitionSfx();
+        return;
+    }
+    if (!QFileInfo::exists(norm)) {
+        m_errorText = tr("SFX file not found: %1").arg(norm);
+        emit stateChanged();
+        return;
+    }
+    const QString absPath = QFileInfo(norm).absoluteFilePath();
+    recordUndoSnapshot();
+    m_transitionSfxPath = absPath;
+    m_transitionSfx = "custom";
+    m_lastAudioDir = QFileInfo(absPath).absolutePath();
+    invalidatePreviewCache();
+    if (m_toolsAvailable)
+        m_errorText.clear();
+    emit stateChanged();
+}
+
+QString Backend::transitionSfxName() const {
+    return m_transitionSfxPath.isEmpty() ? QString() : QFileInfo(m_transitionSfxPath).fileName();
+}
+
+void Backend::pickTransitionSfx() {
+    if (!m_picker)
+        return;
+    m_picker->openFile(
+        tr("Select Custom Transition SFX"),
+        tr("Audio files"),
+        {"*.wav", "*.mp3", "*.m4a", "*.flac", "*.ogg", "*.opus", "*.aac"},
+        m_lastAudioDir,
+        [this](const QString &path, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (!path.isEmpty())
+                setTransitionSfxPath(path);
+        });
+}
+
+void Backend::clearTransitionSfx() {
+    if (m_transitionSfx == "none" && m_transitionSfxPath.isEmpty())
+        return;
+    recordUndoSnapshot();
+    m_transitionSfx = "none";
+    m_transitionSfxPath.clear();
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+void Backend::setSfxVolume(double volume) {
+    const double clamped = std::clamp(volume, 0.0, 1.0);
+    if (std::abs(clamped - m_sfxVolume) < 0.005)
+        return;
+    recordUndoSnapshot("sfxVol");
+    m_sfxVolume = clamped;
+    invalidatePreviewCache();
+    emit stateChanged();
+}
+
+QVariantList Backend::sfxHits() const {
+    QVariantList out;
+    out.reserve(m_sfxHits.size());
+    for (const SfxHit &h : m_sfxHits) {
+        QVariantMap m;
+        m.insert("id", h.id);
+        m.insert("type", h.type);
+        m.insert("timestamp", h.timestamp);
+        m.insert("volume", h.volume);
+        m.insert("customPath", h.customPath);
+        m.insert("customName", h.customPath.isEmpty() ? QString() : QFileInfo(h.customPath).fileName());
+        out.append(m);
+    }
+    return out;
+}
+
+QString Backend::addSfxHit(const QString &type, double timestampSec, double volume, const QString &customPath) {
+    const QString normType = (isValidSfxType(type) && type != "none") ? type : QString("whoosh");
+    QString cleanCustom;
+    if (normType == "custom") {
+        cleanCustom = normalizePath(customPath);
+        if (cleanCustom.isEmpty() || !QFileInfo::exists(cleanCustom)) {
+            m_errorText = tr("SFX file not found: %1").arg(cleanCustom);
+            emit stateChanged();
+            return {};
+        }
+        cleanCustom = QFileInfo(cleanCustom).absoluteFilePath();
+    }
+
+    SfxHit hit;
+    hit.id = QUuid::createUuid().toString(QUuid::Id128).left(10);
+    hit.type = normType;
+    const double maxT = m_videoDuration > 0.05 ? m_videoDuration : std::max(0.0, timestampSec);
+    hit.timestamp = std::clamp(timestampSec, 0.0, maxT);
+    hit.volume = std::clamp(volume, 0.0, 1.0);
+    hit.customPath = cleanCustom;
+
+    recordUndoSnapshot();
+    m_sfxHits.append(hit);
+    std::sort(m_sfxHits.begin(), m_sfxHits.end(), [](const SfxHit &a, const SfxHit &b) {
+        return a.timestamp < b.timestamp;
+    });
+    invalidatePreviewCache();
+    emit sfxHitsChanged();
+    emit stateChanged();
+    return hit.id;
+}
+
+void Backend::removeSfxHit(const QString &id) {
+    for (int i = 0; i < m_sfxHits.size(); ++i) {
+        if (m_sfxHits.at(i).id == id) {
+            recordUndoSnapshot();
+            m_sfxHits.removeAt(i);
+            invalidatePreviewCache();
+            emit sfxHitsChanged();
+            emit stateChanged();
+            return;
+        }
+    }
+}
+
+void Backend::clearSfxHits() {
+    if (m_sfxHits.isEmpty())
+        return;
+    recordUndoSnapshot();
+    m_sfxHits.clear();
+    invalidatePreviewCache();
+    emit sfxHitsChanged();
+    emit stateChanged();
+}
+
+QVariantList Backend::beatTimestamps() const {
+    QVariantList out;
+    out.reserve(m_beatTimestamps.size());
+    for (double t : m_beatTimestamps)
+        out.append(t);
+    return out;
+}
+
+QStringList Backend::buildBeatDetectArgs() const {
+    const double maxWin = std::clamp(std::max(15.0, m_clips.size() * 3.0), 15.0, 60.0);
+    QStringList args{"-v", "error"};
+    if (m_audioStart > 0.01)
+        args << "-ss" << QString::number(m_audioStart, 'f', 3);
+    args << "-i" << m_audioPath
+         << "-t" << QString::number(maxWin, 'f', 2)
+         << "-vn" << "-ac" << "1" << "-ar" << "4000" << "-f" << "s16le" << "-";
+    return args;
+}
+
+void Backend::applyDetectedBeats(const QList<double> &beats) {
+    m_beatTimestamps = beats;
+    if (m_clips.size() >= 2 && !beats.isEmpty()) {
+        // Filter out tiny leading transients < 0.22s so the first photo isn't a 1-frame flash.
+        QList<double> cuts;
+        for (double b : beats) {
+            if (b >= 0.22)
+                cuts.append(b);
+        }
+        if (cuts.isEmpty())
+            cuts = beats;
+
+        // Compute inter-beat intervals and median tempo for fallback when there are more photos than beats.
+        QList<double> intervals;
+        if (!cuts.isEmpty()) {
+            intervals.append(std::clamp(cuts.first(), 0.25, 4.0));
+            for (int i = 1; i < cuts.size(); ++i)
+                intervals.append(std::clamp(cuts.at(i) - cuts.at(i - 1), 0.25, 4.0));
+        }
+        double medianInterval = 0.5;
+        if (!intervals.isEmpty()) {
+            QList<double> sorted = intervals;
+            std::sort(sorted.begin(), sorted.end());
+            medianInterval = sorted.at(sorted.size() / 2);
+        }
+
+        const bool useXfade = !xfadeNameForTransition(m_clipTransition).isEmpty();
+        recordUndoSnapshot();
+        m_defaultPhotoDuration = std::clamp(medianInterval, 0.15, 15.0);
+        int ivIdx = 0;
+        for (int i = 0; i < m_clips.size(); ++i) {
+            if (!m_clips[i].isImage)
+                continue;
+            double dur = (ivIdx < intervals.size()) ? intervals.at(ivIdx) : medianInterval;
+            // Compensate slightly for xfade overlap so visual cut centers stay aligned on beat drops.
+            if (useXfade && i > 0)
+                dur = std::clamp(dur + std::min(m_transitionDuration, dur * 0.45) * 0.5, 0.25, 4.0);
+            m_clips[i].duration = std::clamp(dur, 0.25, 4.0);
+            ++ivIdx;
+        }
+        recalcClipsMetadata(true);
+        invalidatePreviewCache();
+        m_statusText = tr("Synced %n clips to beat (%1s avg)", "", m_clips.size())
+                           .arg(medianInterval, 0, 'f', 2);
+        m_errorText.clear();
+        emit clipsChanged();
+        emit trimChanged();
+        emit effectiveDurationChanged();
+    }
+    emit beatsChanged();
+    emit stateChanged();
+}
+
+void Backend::syncClipsToBeats() {
+    if (!hasAudio() || m_clips.size() < 2 || m_ffmpegBin.isEmpty() || m_exporting || m_detectingBeats)
+        return;
+    if (m_beatProcess.state() != QProcess::NotRunning) {
+        m_beatProcess.blockSignals(true);
+        m_beatProcess.kill();
+        m_beatProcess.waitForFinished(1000);
+        m_beatProcess.blockSignals(false);
+    }
+    m_detectingBeats = true;
+    m_statusText = tr("Detecting audio beats…");
+    m_errorText.clear();
+    emit beatsChanged();
+    emit stateChanged();
+    m_beatProcess.start(m_ffmpegBin, buildBeatDetectArgs());
+}
+
+bool Backend::syncClipsToBeatsSync(QString *errorOut) {
+    if (!hasAudio() || m_clips.size() < 2 || m_ffmpegBin.isEmpty()) {
+        if (errorOut) *errorOut = tr("Load an audio track and at least 2 clips or photos to beat-sync.");
+        return false;
+    }
+    QProcess proc;
+    proc.start(m_ffmpegBin, buildBeatDetectArgs());
+    if (!proc.waitForFinished(30000) || proc.exitCode() != 0) {
+        if (errorOut) *errorOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        return false;
+    }
+    const QList<double> beats = detectBeatsFromPcm(proc.readAllStandardOutput(), 4000, 0.28, 60.0);
+    if (beats.isEmpty()) {
+        if (errorOut) *errorOut = tr("No clear beats detected in audio.");
+        return false;
+    }
+    applyDetectedBeats(beats);
+    return true;
 }
 
 void Backend::recalcClipsMetadata(bool resetTrim) {
@@ -1964,27 +2771,35 @@ void Backend::recalcClipsMetadata(bool resetTrim) {
     const ClipItem &first = m_clips.first();
     const bool firstChanged = (m_videoPath != first.path);
     m_videoPath = first.path;
-    m_videoWidth = first.width;
-    m_videoHeight = first.height;
-    m_videoResolution = (first.width > 0 && first.height > 0)
-        ? QString("%1×%2").arg(first.width).arg(first.height)
+    int canvasW = first.width;
+    int canvasH = first.height;
+    if (hasPhotos())
+        computePhotoCanvasSize(canvasW, canvasH, &canvasW, &canvasH);
+    m_videoWidth = canvasW;
+    m_videoHeight = canvasH;
+    m_videoResolution = (canvasW > 0 && canvasH > 0)
+        ? QString("%1×%2").arg(canvasW).arg(canvasH)
         : QString();
 
     double totalDur = 0.0;
     bool anyAudio = false;
-    QList<double> durs;
-    for (const ClipItem &c : m_clips) {
-        totalDur += std::max(0.0, c.duration);
-        durs.append(c.duration);
-        if (c.hasAudio)
+    const bool useXfade = (m_clips.size() >= 2 && !xfadeNameForTransition(m_clipTransition).isEmpty());
+    for (int i = 0; i < m_clips.size(); ++i) {
+        const ClipItem &c = m_clips.at(i);
+        const double d = std::max(0.05, c.duration);
+        if (i == 0) {
+            totalDur = d;
+        } else if (useXfade) {
+            const double fadeD = pairFadeDuration(m_clips.at(i - 1).duration, d, m_transitionDuration);
+            totalDur = std::max(0.0, totalDur - fadeD) + d;
+        } else {
+            totalDur += d;
+        }
+        if (c.hasAudio && !c.isImage)
             anyAudio = true;
     }
-    if (m_clips.size() >= 2 && m_clipTransition == "crossfade") {
-        const double fadeD = computeCrossfadeDuration(durs);
-        totalDur = std::max(0.1, totalDur - fadeD * (m_clips.size() - 1));
-    }
 
-    m_videoDuration = totalDur;
+    m_videoDuration = std::max(0.1, totalDur);
     m_videoHasAudio = anyAudio;
     if (resetTrim) {
         m_videoTrimStart = 0.0;
@@ -1999,23 +2814,71 @@ void Backend::recalcClipsMetadata(bool resetTrim) {
         generateThumbnail(m_videoPath);
 }
 
-void Backend::pickAdditionalClip() {
+void Backend::pickPhotos() {
     if (!m_picker)
         return;
-    m_picker->openFile(
-        tr("Add Video Clip to Queue"),
-        tr("Video files"),
-        {"*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v", "*.avi"},
+    m_picker->openFiles(
+        tr("Add Photos"),
+        tr("Photo files"),
+        {"*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.tif", "*.tiff"},
         m_lastVideoDir,
-        [this](const QString &path, const QString &error) {
+        [this](const QStringList &paths, const QString &error) {
             if (!error.isEmpty()) {
                 m_errorText = error;
                 emit stateChanged();
                 return;
             }
-            if (!path.isEmpty())
-                addClip(path);
+            if (!paths.isEmpty())
+                addClips(paths);
         });
+}
+
+void Backend::pickAdditionalClip() {
+    if (!m_picker)
+        return;
+    m_picker->openFiles(
+        tr("Add Clips or Photos"),
+        tr("Video & Photo files"),
+        {"*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v", "*.avi",
+         "*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.tif", "*.tiff"},
+        m_lastVideoDir,
+        [this](const QStringList &paths, const QString &error) {
+            if (!error.isEmpty()) {
+                m_errorText = error;
+                emit stateChanged();
+                return;
+            }
+            if (!paths.isEmpty())
+                addClips(paths);
+        });
+}
+
+bool Backend::setMediaPaths(const QStringList &pathsOrUrls) {
+    if (pathsOrUrls.isEmpty())
+        return false;
+    bool loadedFirst = false;
+    for (const QString &p : pathsOrUrls) {
+        if (!loadedFirst) {
+            if (setVideoPath(p))
+                loadedFirst = true;
+        } else {
+            addClip(p);
+        }
+    }
+    return loadedFirst;
+}
+
+bool Backend::addClips(const QStringList &pathsOrUrls) {
+    if (pathsOrUrls.isEmpty())
+        return false;
+    bool anyAdded = false;
+    beginEditGroup();
+    for (const QString &p : pathsOrUrls) {
+        if (addClip(p))
+            anyAdded = true;
+    }
+    endEditGroup();
+    return anyAdded;
 }
 
 bool Backend::addClip(const QString &pathOrUrl) {
@@ -2035,12 +2898,16 @@ bool Backend::addClip(const QString &pathOrUrl) {
         return false;
     }
 
+    recordUndoSnapshot();
     ClipItem item;
     item.path = QFileInfo(path).absoluteFilePath();
-    item.duration = info.duration;
+    item.isImage = info.isImage;
+    item.duration = info.isImage ? m_defaultPhotoDuration : std::max(0.1, info.duration);
     item.width = info.width;
     item.height = info.height;
-    item.hasAudio = info.hasAudio;
+    item.hasAudio = !info.isImage && info.hasAudio;
+    if (info.isImage)
+        item.thumbUrl = QUrl::fromLocalFile(item.path);
     m_clips.append(item);
     m_lastVideoDir = QFileInfo(item.path).absolutePath();
 
@@ -2056,19 +2923,69 @@ bool Backend::addClip(const QString &pathOrUrl) {
     return true;
 }
 
+void Backend::setClipDuration(int index, double seconds) {
+    if (index < 0 || index >= m_clips.size())
+        return;
+    const double clamped = std::clamp(seconds, 0.15, 30.0);
+    if (std::abs(m_clips[index].duration - clamped) < 0.005)
+        return;
+    recordUndoSnapshot(QString("clipDur_%1").arg(index));
+    m_clips[index].duration = clamped;
+    recalcClipsMetadata(true);
+    invalidatePreviewCache();
+    emit clipsChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
+void Backend::applyUniformPhotoDuration(double seconds) {
+    const double clamped = std::clamp(seconds, 0.15, 15.0);
+    beginEditGroup();
+    bool changedAny = (std::abs(m_defaultPhotoDuration - clamped) >= 0.005);
+    if (changedAny) {
+        recordUndoSnapshot("uniformPhotoDur");
+        m_defaultPhotoDuration = clamped;
+    }
+    for (ClipItem &c : m_clips) {
+        if (c.isImage && std::abs(c.duration - clamped) >= 0.005) {
+            if (!changedAny) {
+                recordUndoSnapshot("uniformPhotoDur");
+                changedAny = true;
+            }
+            c.duration = clamped;
+        }
+    }
+    endEditGroup();
+    if (!changedAny)
+        return;
+    recalcClipsMetadata(true);
+    invalidatePreviewCache();
+    emit clipsChanged();
+    emit trimChanged();
+    emit effectiveDurationChanged();
+    emit stateChanged();
+}
+
 void Backend::removeClip(int index) {
     if (index < 0 || index >= m_clips.size())
         return;
+    if (m_clips.size() > 1)
+        recordUndoSnapshot();
     m_clips.removeAt(index);
     if (m_clips.isEmpty()) {
         recalcClipsMetadata(true);
         m_masks.clear();
         m_effectLayers.clear();
+        m_sfxHits.clear();
+        m_beatTimestamps.clear();
         m_undoStack.clear();
         m_redoStack.clear();
         invalidateSilenceAnalysis();
         invalidatePreviewCache();
         emit clipsChanged();
+        emit sfxHitsChanged();
+        emit beatsChanged();
         emit masksChanged();
         emit effectLayersChanged();
         emit historyChanged();
@@ -2090,6 +3007,7 @@ void Backend::moveClip(int fromIndex, int toIndex) {
     if (fromIndex < 0 || fromIndex >= m_clips.size() ||
         toIndex < 0 || toIndex >= m_clips.size() || fromIndex == toIndex)
         return;
+    recordUndoSnapshot();
     m_clips.move(fromIndex, toIndex);
     recalcClipsMetadata(true);
     invalidateSilenceAnalysis();
@@ -2136,7 +3054,7 @@ double Backend::computeEffectiveDuration(const ExportOptions &opts) {
 }
 
 bool Backend::hasVideoEdits(const ExportOptions &opts) {
-    if (opts.clipPaths.size() >= 2)
+    if (opts.clipPaths.size() >= 2 || anyClipIsImage(opts))
         return true;
     const bool trimmed = opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
@@ -2209,6 +3127,10 @@ int Backend::activeEditCount() const {
     if (m_frameStyle != "none") ++count;
     if (m_zoomLevel > 1.01) ++count;
     if (m_cameraMotion != "none") ++count;
+    if (m_clipTransition != "cut" && m_clips.size() >= 2) ++count;
+    if (m_photoMotion != "none" && hasPhotos()) ++count;
+    if (m_transitionSfx != "none" && m_clips.size() >= 2) ++count;
+    count += m_sfxHits.size();
     if (m_playbackMode != "normal") ++count;
     if (m_freezeStartSec > 0.01 || m_freezeEndSec > 0.01) ++count;
     if (m_stabilizeVideo) ++count;
@@ -2224,7 +3146,9 @@ int Backend::activeEditCount() const {
 }
 
 bool Backend::hasHeavyEffects() const {
-    if (m_clips.size() >= 2)
+    if (m_clips.size() >= 2 || hasPhotos())
+        return true;
+    if (!m_sfxHits.isEmpty() || m_transitionSfx != "none")
         return true;
     if (!m_masks.isEmpty())
         return true;
@@ -3169,6 +4093,14 @@ void Backend::resetVideoEdits() {
     m_frameStyle = "none";
     m_zoomLevel = 1.0;
     m_cameraMotion = "none";
+    m_clipTransition = "cut";
+    m_transitionDuration = 0.30;
+    m_photoMotion = "none";
+    m_transitionSfx = "none";
+    m_transitionSfxPath.clear();
+    m_sfxVolume = 0.75;
+    const bool hadSfxHits = !m_sfxHits.isEmpty();
+    m_sfxHits.clear();
     m_playbackMode = "normal";
     m_freezeStartSec = 0.0;
     m_freezeEndSec = 0.0;
@@ -3188,9 +4120,15 @@ void Backend::resetVideoEdits() {
     m_useHardwareEncode = false;
     const bool hadLayers = !m_effectLayers.isEmpty();
     m_effectLayers.clear();
+    if (!m_clips.isEmpty())
+        recalcClipsMetadata(true);
     invalidatePreviewCache();
     if (hadLayers)
         emit effectLayersChanged();
+    if (hadSfxHits)
+        emit sfxHitsChanged();
+    emit clipsChanged();
+    emit trimChanged();
     emit effectiveDurationChanged();
     emit stateChanged();
 }
@@ -3463,19 +4401,22 @@ QString Backend::normalizePath(const QString &pathOrUrl) const {
 void Backend::pickVideo() {
     if (!m_picker)
         return;
-    m_picker->openFile(
-        tr("Select Target Video"),
-        tr("Video files"),
-        {"*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v", "*.avi"},
+    m_picker->openFiles(
+        tr("Select Target Video or Photos"),
+        tr("Video & Photo files"),
+        {"*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v", "*.avi",
+         "*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp", "*.tif", "*.tiff"},
         m_lastVideoDir,
-        [this](const QString &path, const QString &error) {
+        [this](const QStringList &paths, const QString &error) {
             if (!error.isEmpty()) {
                 m_errorText = error;
                 emit stateChanged();
                 return;
             }
-            if (!path.isEmpty())
-                setVideoPath(path);
+            if (paths.size() == 1)
+                setVideoPath(paths.first());
+            else if (paths.size() > 1)
+                setMediaPaths(paths);
         });
 }
 
@@ -3540,7 +4481,8 @@ MediaProbe Backend::probeFile(const QString &ffprobeBin, const QString &path) {
 
     const QJsonObject root = QJsonDocument::fromJson(proc.readAllStandardOutput()).object();
     const QJsonObject fmt = root.value("format").toObject();
-    result.duration = fmt.value("duration").toString().toDouble();
+    result.isImage = isImageSuffix(QFileInfo(path).suffix());
+    result.duration = result.isImage ? 0.0 : fmt.value("duration").toString().toDouble();
 
     const QJsonArray streams = root.value("streams").toArray();
     for (const QJsonValue &val : streams) {
@@ -3551,9 +4493,9 @@ MediaProbe Backend::probeFile(const QString &ffprobeBin, const QString &path) {
             result.width = s.value("width").toInt();
             result.height = s.value("height").toInt();
             result.videoCodec = s.value("codec_name").toString();
-            if (result.duration <= 0.0)
+            if (!result.isImage && result.duration <= 0.0)
                 result.duration = s.value("duration").toString().toDouble();
-        } else if (type == "audio" && !result.hasAudio) {
+        } else if (type == "audio" && !result.hasAudio && !result.isImage) {
             result.hasAudio = true;
             result.audioCodec = s.value("codec_name").toString();
             result.sampleRate = s.value("sample_rate").toString().toInt();
@@ -3574,20 +4516,24 @@ void Backend::generateThumbnail(const QString &videoPath) {
         return;
 
     const QString outJpg = m_thumbDir.filePath(QString("thumb_%1.jpg").arg(++m_thumbCounter));
-    const double seek = m_videoDuration > 1.0 ? 0.5 : 0.0;
+    const bool isImg = isImagePath(videoPath);
+    const double seek = (!isImg && m_videoDuration > 1.0) ? 0.5 : 0.0;
+
+    QStringList args{"-v", "error", "-y"};
+    if (!isImg)
+        args << "-ss" << QString::number(seek, 'f', 2);
+    args << "-i" << videoPath
+         << "-vframes" << "1"
+         << "-vf" << "scale='min(480,iw)':-2"
+         << "-q:v" << "4"
+         << outJpg;
 
     QProcess proc;
-    proc.start(m_ffmpegBin, {
-        "-v", "error", "-y",
-        "-ss", QString::number(seek, 'f', 2),
-        "-i", videoPath,
-        "-vframes", "1",
-        "-vf", "scale='min(480,iw)':-2",
-        "-q:v", "4",
-        outJpg
-    });
+    proc.start(m_ffmpegBin, args);
     if (proc.waitForFinished(5000) && proc.exitCode() == 0 && QFileInfo::exists(outJpg))
         m_videoThumbUrl = QUrl::fromLocalFile(outJpg);
+    else if (isImg && QFileInfo::exists(videoPath))
+        m_videoThumbUrl = QUrl::fromLocalFile(videoPath);
 }
 
 QVariantList Backend::computePeaksFromPcm(const QByteArray &pcm16, int bucketCount) {
@@ -3673,20 +4619,27 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
     m_clips.clear();
     ClipItem first;
     first.path = absPath;
-    first.duration = info.duration;
+    first.isImage = info.isImage;
+    first.duration = info.isImage ? m_defaultPhotoDuration : std::max(0.1, info.duration);
     first.width = info.width;
     first.height = info.height;
-    first.hasAudio = info.hasAudio;
+    first.hasAudio = !info.isImage && info.hasAudio;
+    if (info.isImage)
+        first.thumbUrl = QUrl::fromLocalFile(absPath);
     m_clips.append(first);
 
     m_videoPath = absPath;
     m_lastVideoDir = QFileInfo(m_videoPath).absolutePath();
-    m_videoDuration = info.duration;
-    m_videoWidth = info.width;
-    m_videoHeight = info.height;
-    m_videoHasAudio = info.hasAudio;
-    m_videoResolution = (info.width > 0 && info.height > 0)
-        ? QString("%1×%2").arg(info.width).arg(info.height)
+    int canvasW = info.width;
+    int canvasH = info.height;
+    if (info.isImage)
+        computePhotoCanvasSize(canvasW, canvasH, &canvasW, &canvasH);
+    m_videoDuration = first.duration;
+    m_videoWidth = canvasW;
+    m_videoHeight = canvasH;
+    m_videoHasAudio = first.hasAudio;
+    m_videoResolution = (canvasW > 0 && canvasH > 0)
+        ? QString("%1×%2").arg(canvasW).arg(canvasH)
         : QString();
 
     m_videoTrimStart = 0.0;
@@ -3697,6 +4650,8 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
         clampRampToTrim();
     m_masks.clear();
     m_effectLayers.clear();
+    m_sfxHits.clear();
+    m_beatTimestamps.clear();
     m_undoStack.clear();
     m_redoStack.clear();
     m_lastUndoTag.clear();
@@ -3709,6 +4664,8 @@ bool Backend::setVideoPath(const QString &pathOrUrl) {
     invalidatePreviewCache();
     generateThumbnail(m_videoPath);
     emit clipsChanged();
+    emit sfxHitsChanged();
+    emit beatsChanged();
     emit stateChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
@@ -3740,11 +4697,13 @@ bool Backend::setAudioPath(const QString &pathOrUrl) {
         m_audioInfo += QString(" · %1 kHz").arg(info.sampleRate / 1000.0, 0, 'f', info.sampleRate % 1000 == 0 ? 0 : 1);
 
     m_audioStart = 0.0;
+    m_beatTimestamps.clear();
     m_outputPath.clear();
     m_statusText.clear();
     m_errorText.clear();
 
     startWaveformExtraction(m_audioPath);
+    emit beatsChanged();
     emit audioStartChanged();
     emit stateChanged();
     return true;
@@ -4390,16 +5349,15 @@ QStringList Backend::buildVidstabPass1Args(const ExportOptions &opts, const QStr
 }
 
 QStringList Backend::buildGifArgs(const ExportOptions &opts) {
-    const bool multiClip = opts.clipPaths.size() >= 2;
-    const bool trimmed = !multiClip && opts.videoDuration > 0.1 &&
+    const bool useClipPreamble = (opts.clipPaths.size() >= 2) || anyClipIsImage(opts);
+    const bool trimmed = !useClipPreamble && opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
     const double trimDur = computeTrimmedDuration(opts);
 
     QStringList args{"-v", "error", "-y", "-progress", "pipe:1", "-nostats"};
-    if (multiClip) {
-        for (const QString &cp : opts.clipPaths)
-            args << "-i" << cp;
+    if (useClipPreamble) {
+        appendClipInputs(args, opts, nullptr);
     } else {
         if (trimmed) {
             if (trimStart > 0.01)
@@ -4412,7 +5370,7 @@ QStringList Backend::buildGifArgs(const ExportOptions &opts) {
 
     QStringList fcParts;
     QString vIn = "[0:v:0]";
-    if (multiClip) {
+    if (useClipPreamble) {
         fcParts << buildMultiClipPreamble(opts, false, &vIn, nullptr);
     }
 
@@ -4438,25 +5396,26 @@ QStringList Backend::buildGifArgs(const ExportOptions &opts) {
 }
 
 QStringList Backend::buildAudioOnlyArgs(const ExportOptions &opts) {
-    const bool multiClip = opts.clipPaths.size() >= 2;
+    const bool useClipPreamble = (opts.clipPaths.size() >= 2) || anyClipIsImage(opts);
     const bool hasNewAudio = !opts.audioPath.trimmed().isEmpty();
-    const bool trimmed = !multiClip && opts.videoDuration > 0.1 &&
+    const bool trimmed = !useClipPreamble && opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
     const double trimDur = computeTrimmedDuration(opts);
     const double finalDur = computeEffectiveDuration(opts);
+    const QList<ResolvedSfxEvent> sfxEvents = collectSfxEvents(opts, finalDur);
+    const bool hasSfx = !sfxEvents.isEmpty();
     const bool mixOriginal = hasNewAudio && opts.originalVolume > 0.001 &&
                              (opts.videoHasAudio || !opts.isolatedVocalsPath.isEmpty());
+    const bool needOrigInputs = (!hasNewAudio && opts.videoHasAudio && opts.isolatedVocalsPath.isEmpty()) ||
+                                (mixOriginal && opts.isolatedVocalsPath.isEmpty());
 
     QStringList args{"-v", "error", "-y", "-progress", "pipe:1", "-nostats"};
     int nextInputIdx = 0;
 
-    if (!hasNewAudio || mixOriginal) {
-        if (multiClip) {
-            for (const QString &cp : opts.clipPaths) {
-                args << "-i" << cp;
-                ++nextInputIdx;
-            }
+    if (needOrigInputs) {
+        if (useClipPreamble) {
+            appendClipInputs(args, opts, &nextInputIdx);
         } else {
             if (trimmed) {
                 if (trimStart > 0.01)
@@ -4484,37 +5443,63 @@ QStringList Backend::buildAudioOnlyArgs(const ExportOptions &opts) {
         vocalsInputIdx = nextInputIdx++;
     }
 
+    const QHash<QString, int> customSfxMap = appendCustomSfxInputs(args, sfxEvents, &nextInputIdx);
+
     const QStringList postAudioFilters = buildPostAudioFilters(opts, finalDur);
     QStringList fcParts;
     QString origRef = (vocalsInputIdx >= 0) ? QString("[%1:a:0]").arg(vocalsInputIdx) : QString("[0:a:0]");
 
-    if (multiClip && (!hasNewAudio || mixOriginal) && vocalsInputIdx < 0) {
+    if (useClipPreamble && needOrigInputs) {
         QString vDummy;
         fcParts << buildMultiClipPreamble(opts, true, &vDummy, &origRef);
         // Sink unused video pad so filter_complex doesn't leave an unconnected output.
         fcParts << QString("%1nullsink").arg(vDummy);
     }
 
+    const QString baseTarget = hasSfx ? QString("[abase_sfx]") : QString("[aout]");
     if (!hasNewAudio) {
-        const double effOrigVol = opts.originalVolume > 0.001 ? opts.originalVolume : 1.0;
-        if (!fcParts.isEmpty()) {
-            fcParts << buildOrigAudioGraphImpl(opts, origRef, "[aout]", effOrigVol, postAudioFilters, false);
+        const bool keepOrigAudio = opts.videoHasAudio || vocalsInputIdx >= 0;
+        if (!keepOrigAudio && hasSfx) {
+            appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, {}, "[aout]", finalDur);
             args << "-filter_complex" << fcParts.join(';') << "-map" << "[aout]";
         } else {
-            bool complexA = false;
-            const QStringList aGraph = buildOrigAudioGraphImpl(opts, origRef, "[aout]", effOrigVol, postAudioFilters, false, &complexA);
-            if (complexA) {
-                args << "-filter_complex" << aGraph.join(';') << "-map" << "[aout]";
+            const double effOrigVol = opts.originalVolume > 0.001 ? opts.originalVolume : 1.0;
+            if (!fcParts.isEmpty() || hasSfx) {
+                fcParts << buildOrigAudioGraphImpl(opts, origRef, baseTarget, effOrigVol, postAudioFilters, false);
+                if (hasSfx)
+                    appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
+                args << "-filter_complex" << fcParts.join(';') << "-map" << "[aout]";
             } else {
-                const QString origMap = (vocalsInputIdx >= 0) ? QString("%1:a:0").arg(vocalsInputIdx) : QString("0:a:0");
-                args << "-map" << origMap;
-                const QStringList lin = buildOrigAudioGraphImpl(opts, origRef, {}, effOrigVol, postAudioFilters, false);
-                if (lin.size() > 1)
-                    args << "-af" << lin.join(',');
+                bool complexA = false;
+                const QStringList aGraph = buildOrigAudioGraphImpl(opts, origRef, "[aout]", effOrigVol, postAudioFilters, false, &complexA);
+                if (complexA) {
+                    args << "-filter_complex" << aGraph.join(';') << "-map" << "[aout]";
+                } else {
+                    const QString origMap = (vocalsInputIdx >= 0) ? QString("%1:a:0").arg(vocalsInputIdx) : QString("0:a:0");
+                    args << "-map" << origMap;
+                    const QStringList lin = buildOrigAudioGraphImpl(opts, origRef, {}, effOrigVol, postAudioFilters, false);
+                    if (lin.size() > 1)
+                        args << "-af" << lin.join(',');
+                }
             }
         }
     } else if (mixOriginal) {
-        appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters);
+        appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters, baseTarget);
+        if (hasSfx)
+            appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
+        args << "-filter_complex" << fcParts.join(';') << "-map" << "[aout]";
+    } else if (hasSfx) {
+        QStringList af;
+        if (opts.cleanSpeech)
+            af << "highpass=f=80" << "afftdn" << "speechnorm";
+        if (std::abs(opts.newAudioVolume - 1.0) > 0.005)
+            af << QString("volume=%1").arg(opts.newAudioVolume, 0, 'f', 3);
+        af << postAudioFilters;
+        if (finalDur > 0.1)
+            af << QString("atrim=duration=%1").arg(finalDur, 0, 'f', 3) << "asetpts=PTS-STARTPTS";
+        af << "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+        fcParts << QString("[%1:a:0]%2[abase_sfx]").arg(audioInputIdx).arg(af.join(','));
+        appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, "[abase_sfx]", "[aout]", finalDur);
         args << "-filter_complex" << fcParts.join(';') << "-map" << "[aout]";
     } else {
         args << "-map" << QString("%1:a:0").arg(audioInputIdx);
@@ -4536,7 +5521,7 @@ QStringList Backend::buildAudioOnlyArgs(const ExportOptions &opts) {
     } else {
         args << "-c:a" << "aac" << "-b:a" << "192k" << "-movflags" << "+faststart";
     }
-    if (mixOriginal && finalDur > 0.1)
+    if ((mixOriginal || hasSfx) && finalDur > 0.1)
         args << "-t" << QString::number(finalDur, 'f', 3);
     args << opts.tempOutputPath;
     return args;
@@ -4545,8 +5530,9 @@ QStringList Backend::buildAudioOnlyArgs(const ExportOptions &opts) {
 QStringList Backend::buildFrameExportArgs(const ExportOptions &opts, double timestampSeconds,
                                           const QString &outPngPath) {
     const double ts = std::clamp(timestampSeconds, 0.0, std::max(0.0, opts.videoDuration));
+    const bool singleImg = anyClipIsImage(opts) && opts.clipPaths.size() <= 1;
     QStringList args{"-v", "error", "-y"};
-    if (ts > 0.005)
+    if (!singleImg && ts > 0.005)
         args << "-ss" << QString::number(ts, 'f', 3);
     args << "-i" << opts.videoPath;
 
@@ -4585,15 +5571,17 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     if (opts.exportFormat == "audio")
         return buildAudioOnlyArgs(opts);
 
-    const bool multiClip = opts.clipPaths.size() >= 2;
+    const bool useClipPreamble = (opts.clipPaths.size() >= 2) || anyClipIsImage(opts);
     const bool isPass1 = (opts.twoPassNumber == 1);
     const bool isPass2 = (opts.twoPassNumber == 2);
     const bool hasNewAudio = !isPass1 && !opts.audioPath.trimmed().isEmpty();
-    const bool trimmed = !multiClip && opts.videoDuration > 0.1 &&
+    const bool trimmed = !useClipPreamble && opts.videoDuration > 0.1 &&
         (opts.videoTrimStart > 0.05 || (opts.videoTrimEnd > 0.0 && opts.videoTrimEnd < opts.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, opts.videoTrimStart) : 0.0;
     const double trimDur = computeTrimmedDuration(opts);
     const double finalDur = computeEffectiveDuration(opts);
+    const QList<ResolvedSfxEvent> sfxEvents = isPass1 ? QList<ResolvedSfxEvent>{} : collectSfxEvents(opts, finalDur);
+    const bool hasSfx = !sfxEvents.isEmpty();
 
     const bool needVideoEncode = hasVideoEdits(opts) || isPass1 || isPass2;
     const bool useHw = !isPass1 && !isPass2 && needVideoEncode && opts.useHardwareEncode && !opts.hwEncoder.isEmpty();
@@ -4606,11 +5594,8 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
     }
 
     int nextInputIdx = 0;
-    if (multiClip) {
-        for (const QString &cp : opts.clipPaths) {
-            args << "-i" << cp;
-            ++nextInputIdx;
-        }
+    if (useClipPreamble) {
+        appendClipInputs(args, opts, &nextInputIdx);
     } else {
         if (trimmed) {
             if (trimStart > 0.01)
@@ -4637,19 +5622,21 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
         vocalsInputIdx = nextInputIdx++;
     }
 
+    const QHash<QString, int> customSfxMap = appendCustomSfxInputs(args, sfxEvents, &nextInputIdx);
+
     QStringList preambleParts;
     QString vInLabel = "[0:v:0]";
     QString aJoinedLabel;
-    const bool needOrigAudioFromClips = !isPass1 && multiClip && opts.videoHasAudio &&
+    const bool needOrigAudioFromClips = !isPass1 && useClipPreamble && opts.videoHasAudio &&
                                         opts.isolatedVocalsPath.isEmpty() &&
                                         (!hasNewAudio || opts.originalVolume > 0.001);
-    if (multiClip) {
+    if (useClipPreamble) {
         preambleParts = buildMultiClipPreamble(opts, needOrigAudioFromClips, &vInLabel, &aJoinedLabel);
     }
 
     bool isComplexVideo = false;
     QString videoGraph = buildVideoFilterGraph(opts, vInLabel, "[vout]", &isComplexVideo, useVaapi);
-    if (multiClip) {
+    if (useClipPreamble) {
         if (!isComplexVideo) {
             if (!videoGraph.isEmpty())
                 preambleParts << QString("%1%2[vout]").arg(vInLabel, videoGraph);
@@ -4687,10 +5674,10 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
 
     if (!hasNewAudio) {
         const bool keepOrigAudio = opts.videoHasAudio || vocalsInputIdx >= 0;
-        hasOutputAudio = keepOrigAudio;
+        hasOutputAudio = keepOrigAudio || hasSfx;
         const double effOrigVol = opts.originalVolume > 0.001 ? opts.originalVolume : 1.0;
 
-        if (!keepOrigAudio) {
+        if (!keepOrigAudio && !hasSfx) {
             if (isComplexVideo) {
                 args << "-filter_complex" << videoGraph << "-map" << "[vout]";
             } else {
@@ -4699,6 +5686,19 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
                     args << "-vf" << videoGraph;
             }
             args << "-an";
+        } else if (!keepOrigAudio && hasSfx) {
+            QStringList fcParts;
+            if (isComplexVideo)
+                fcParts << videoGraph;
+            appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, {}, "[aout]", finalDur);
+            args << "-filter_complex" << fcParts.join(';');
+            if (isComplexVideo) {
+                args << "-map" << "[vout]" << "-map" << "[aout]";
+            } else {
+                args << "-map" << "0:v:0" << "-map" << "[aout]";
+                if (!videoGraph.isEmpty())
+                    args << "-vf" << videoGraph;
+            }
         } else {
             const QString origRef = (vocalsInputIdx >= 0)
                 ? QString("[%1:a:0]").arg(vocalsInputIdx)
@@ -4707,8 +5707,13 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
                 ? QString("%1:a:0").arg(vocalsInputIdx)
                 : QString("0:a:0");
 
+            const QString baseTarget = hasSfx ? QString("[abase_sfx]") : QString("[aout]");
             bool isComplexAudio = false;
-            const QStringList audioCheck = buildOrigAudioGraphImpl(opts, origRef, "[aout]", effOrigVol, postAudioFilters, false, &isComplexAudio);
+            QStringList audioCheck = buildOrigAudioGraphImpl(opts, origRef, baseTarget, effOrigVol, postAudioFilters, false, &isComplexAudio);
+            if (hasSfx) {
+                isComplexAudio = true;
+                appendSfxMixGraph(audioCheck, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
+            }
 
             if (isComplexVideo) {
                 QStringList fcParts;
@@ -4737,13 +5742,16 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
         const QString origRef = (vocalsInputIdx >= 0)
             ? QString("[%1:a:0]").arg(vocalsInputIdx)
             : (!aJoinedLabel.isEmpty() ? aJoinedLabel : QString("[0:a:0]"));
+        const QString baseTarget = hasSfx ? QString("[abase_sfx]") : QString("[aout]");
 
         if (isComplexVideo) {
             QStringList fcParts;
             fcParts << videoGraph;
 
             if (mixOriginal) {
-                appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters);
+                appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters, baseTarget);
+                if (hasSfx)
+                    appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
                 args << "-filter_complex" << fcParts.join(';');
                 args << "-map" << "[vout]" << "-map" << "[aout]";
             } else {
@@ -4753,7 +5761,13 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
                 if (std::abs(opts.newAudioVolume - 1.0) > 0.005)
                     af << QString("volume=%1").arg(opts.newAudioVolume, 0, 'f', 3);
                 af << postAudioFilters;
-                if (!af.isEmpty()) {
+                if (hasSfx) {
+                    af << "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+                    fcParts << QString("[%1:a:0]%2[abase_sfx]").arg(audioInputIdx).arg(af.join(','));
+                    appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, "[abase_sfx]", "[aout]", finalDur);
+                    args << "-filter_complex" << fcParts.join(';');
+                    args << "-map" << "[vout]" << "-map" << "[aout]";
+                } else if (!af.isEmpty()) {
                     fcParts << QString("[%1:a:0]%2[aout]").arg(audioInputIdx).arg(af.join(','));
                     args << "-filter_complex" << fcParts.join(';');
                     args << "-map" << "[vout]" << "-map" << "[aout]";
@@ -4762,9 +5776,22 @@ QStringList Backend::buildFfmpegArgs(const ExportOptions &opts) {
                     args << "-map" << "[vout]" << "-map" << QString("%1:a:0").arg(audioInputIdx);
                 }
             }
-        } else if (mixOriginal) {
+        } else if (mixOriginal || hasSfx) {
             QStringList fcParts;
-            appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters);
+            if (mixOriginal) {
+                appendMixAudioGraph(fcParts, opts, origRef, audioInputIdx, finalDur, postAudioFilters, baseTarget);
+            } else {
+                QStringList af;
+                if (opts.cleanSpeech)
+                    af << "highpass=f=80" << "afftdn" << "speechnorm";
+                if (std::abs(opts.newAudioVolume - 1.0) > 0.005)
+                    af << QString("volume=%1").arg(opts.newAudioVolume, 0, 'f', 3);
+                af << postAudioFilters;
+                af << "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo";
+                fcParts << QString("[%1:a:0]%2[abase_sfx]").arg(audioInputIdx).arg(af.join(','));
+            }
+            if (hasSfx)
+                appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
             args << "-filter_complex" << fcParts.join(';');
             args << "-map" << "0:v:0" << "-map" << "[aout]";
             if (!videoGraph.isEmpty())
@@ -4828,16 +5855,19 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
     p.exportFormat = "mp4";
     p.targetSizeMb = 0;
 
-    const bool multiClip = p.clipPaths.size() >= 2;
-    const bool trimmed = !multiClip && p.videoDuration > 0.1 &&
+    const bool useClipPreamble = (p.clipPaths.size() >= 2) || anyClipIsImage(p);
+    const bool trimmed = !useClipPreamble && p.videoDuration > 0.1 &&
         (p.videoTrimStart > 0.05 || (p.videoTrimEnd > 0.0 && p.videoTrimEnd < p.videoDuration - 0.05));
     const double trimStart = trimmed ? std::max(0.0, p.videoTrimStart) : 0.0;
     const double trimDur = computeTrimmedDuration(p);
+    const double finalDur = computeEffectiveDuration(p);
+    const QList<ResolvedSfxEvent> sfxEvents = collectSfxEvents(p, finalDur);
+    const bool hasSfx = !sfxEvents.isEmpty();
 
     QStringList args{"-v", "error", "-y", "-progress", "pipe:1", "-nostats"};
-    if (multiClip) {
-        for (const QString &cp : p.clipPaths)
-            args << "-i" << cp;
+    int nextInputIdx = 0;
+    if (useClipPreamble) {
+        appendClipInputs(args, p, &nextInputIdx);
     } else {
         if (trimmed) {
             if (trimStart > 0.01)
@@ -4846,19 +5876,22 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
                 args << "-t" << QString::number(trimDur, 'f', 3);
         }
         args << "-i" << p.videoPath;
+        ++nextInputIdx;
     }
+
+    const QHash<QString, int> customSfxMap = appendCustomSfxInputs(args, sfxEvents, &nextInputIdx);
 
     const QString cap720 = "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     QStringList preambleParts;
     QString vInLabel = "[0:v:0]";
     QString aJoinedLabel;
-    if (multiClip) {
+    if (useClipPreamble) {
         preambleParts = buildMultiClipPreamble(p, p.videoHasAudio, &vInLabel, &aJoinedLabel);
     }
 
     bool isComplexVideo = false;
     QString videoGraph = buildVideoFilterGraph(p, vInLabel, "[vpre720]", &isComplexVideo, false);
-    if (multiClip) {
+    if (useClipPreamble) {
         if (isComplexVideo) {
             preambleParts << videoGraph;
             preambleParts << QString("[vpre720]%1[vout]").arg(cap720);
@@ -4879,16 +5912,33 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
         }
     }
 
-    if (!p.videoHasAudio) {
+    const bool hasOutAudio = p.videoHasAudio || hasSfx;
+    if (!hasOutAudio) {
         if (isComplexVideo) {
             args << "-filter_complex" << videoGraph << "-map" << "[vout]" << "-an";
         } else {
             args << "-map" << "0:v:0" << "-vf" << videoGraph << "-an";
         }
+    } else if (!p.videoHasAudio && hasSfx) {
+        QStringList fcParts;
+        if (isComplexVideo)
+            fcParts << videoGraph;
+        appendSfxMixGraph(fcParts, sfxEvents, customSfxMap, {}, "[aout]", finalDur);
+        args << "-filter_complex" << fcParts.join(';');
+        if (isComplexVideo) {
+            args << "-map" << "[vout]" << "-map" << "[aout]";
+        } else {
+            args << "-map" << "0:v:0" << "-map" << "[aout]" << "-vf" << videoGraph;
+        }
     } else {
         const QString origRef = !aJoinedLabel.isEmpty() ? aJoinedLabel : QString("[0:a:0]");
+        const QString baseTarget = hasSfx ? QString("[abase_sfx]") : QString("[aout]");
         bool complexAudio = false;
-        const QStringList aGraph = buildOrigAudioGraphImpl(p, origRef, "[aout]", 1.0, {}, false, &complexAudio);
+        QStringList aGraph = buildOrigAudioGraphImpl(p, origRef, baseTarget, 1.0, {}, false, &complexAudio);
+        if (hasSfx) {
+            complexAudio = true;
+            appendSfxMixGraph(aGraph, sfxEvents, customSfxMap, baseTarget, "[aout]", finalDur);
+        }
         if (isComplexVideo || complexAudio) {
             QStringList fcParts;
             if (isComplexVideo)
@@ -4909,7 +5959,7 @@ QStringList Backend::buildPreviewRenderArgs(const ExportOptions &opts) {
     }
 
     args << "-c:v" << "libx264" << "-preset" << "ultrafast" << "-crf" << "24" << "-pix_fmt" << "yuv420p";
-    if (p.videoHasAudio)
+    if (hasOutAudio)
         args << "-c:a" << "aac" << "-b:a" << "128k" << "-shortest";
     args << "-movflags" << "+faststart" << p.tempOutputPath;
     return args;
@@ -4984,8 +6034,15 @@ ExportOptions Backend::currentExportOptions(const QString &tempOutputPath,
         opts.clipPaths.append(c.path);
         opts.clipDurations.append(c.duration);
         opts.clipHasAudio.append(c.hasAudio);
+        opts.clipIsImage.append(c.isImage);
     }
     opts.clipTransition = m_clipTransition;
+    opts.transitionDuration = m_transitionDuration;
+    opts.photoMotion = m_photoMotion;
+    opts.transitionSfx = m_transitionSfx;
+    opts.transitionSfxPath = m_transitionSfxPath;
+    opts.sfxVolume = m_sfxVolume;
+    opts.sfxHits = m_sfxHits;
 
     opts.audioPath = m_audioPath;
     opts.tempOutputPath = tempOutputPath;
@@ -5766,6 +6823,12 @@ void Backend::clearAll() {
         m_waveformProcess.waitForFinished(1000);
         m_waveformProcess.blockSignals(false);
     }
+    if (m_beatProcess.state() != QProcess::NotRunning) {
+        m_beatProcess.blockSignals(true);
+        m_beatProcess.kill();
+        m_beatProcess.waitForFinished(1000);
+        m_beatProcess.blockSignals(false);
+    }
     if (m_transcribing)
         cancelAutoCaptions();
 
@@ -5775,6 +6838,15 @@ void Backend::clearAll() {
 
     m_clips.clear();
     m_clipTransition = "cut";
+    m_transitionDuration = 0.30;
+    m_photoMotion = "none";
+    m_defaultPhotoDuration = 1.5;
+    m_transitionSfx = "none";
+    m_transitionSfxPath.clear();
+    m_sfxVolume = 0.75;
+    m_sfxHits.clear();
+    m_beatTimestamps.clear();
+    m_detectingBeats = false;
     m_videoPath.clear();
     m_videoDuration = 0.0;
     m_videoWidth = 0;
@@ -5862,6 +6934,8 @@ void Backend::clearAll() {
         m_errorText.clear();
 
     emit clipsChanged();
+    emit sfxHitsChanged();
+    emit beatsChanged();
     emit trimChanged();
     emit effectiveDurationChanged();
     emit waveformChanged();

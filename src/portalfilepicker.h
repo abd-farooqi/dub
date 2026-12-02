@@ -17,6 +17,10 @@ public:
                   const QStringList &patterns, const QString &startDir,
                   Callback callback) override;
 
+    void openFiles(const QString &title, const QString &filterName,
+                   const QStringList &patterns, const QString &startDir,
+                   MultiCallback callback) override;
+
     void openFolder(const QString &title, const QString &startDir,
                     Callback callback) override;
 
@@ -28,9 +32,11 @@ private slots:
 
 private:
     void startRequest(const QString &method, const QString &title,
-                      const QVariantMap &options, Callback callback);
+                      const QVariantMap &options, Callback callback,
+                      MultiCallback multiCallback = nullptr);
 
     QString m_activeRequestPath;
     Callback m_pendingCallback;
+    MultiCallback m_pendingMultiCallback;
     int m_tokenCounter = 0;
 };

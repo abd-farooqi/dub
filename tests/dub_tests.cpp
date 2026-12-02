@@ -17,11 +17,18 @@
 class FakeFilePicker : public FilePicker {
 public:
     QString nextOpenPath;
+    QStringList nextOpenPaths;
     QString nextFolderPath;
     QString nextSavePath;
 
     void openFile(const QString &, const QString &, const QStringList &, const QString &, Callback cb) override {
         cb(nextOpenPath, {});
+    }
+    void openFiles(const QString &, const QString &, const QStringList &, const QString &, MultiCallback cb) override {
+        if (!nextOpenPaths.isEmpty())
+            cb(nextOpenPaths, {});
+        else
+            cb(nextOpenPath.isEmpty() ? QStringList{} : QStringList{nextOpenPath}, {});
     }
     void openFolder(const QString &, const QString &, Callback cb) override {
         cb(nextFolderPath, {});
@@ -775,8 +782,8 @@ private slots:
 
         {
             EditRecipes recipes(jsonPath);
-            // 6 built-in starter recipes present by default
-            QCOMPARE(recipes.recipes().size(), 6);
+            // 7 built-in starter recipes present by default
+            QCOMPARE(recipes.recipes().size(), 7);
             QCOMPARE(recipes.userRecipeCount(), 0);
             QVERIFY(recipes.recipes().at(0).toMap().value("builtIn").toBool());
             // Built-in recipes are read-only and cannot be deleted
@@ -812,14 +819,14 @@ private slots:
             const QString savedId = recipes.saveFromBackend("Warm Portrait", &backend);
             QVERIFY(!savedId.isEmpty());
             QCOMPARE(recipes.userRecipeCount(), 1);
-            QCOMPARE(recipes.recipes().size(), 7);
+            QCOMPARE(recipes.recipes().size(), 8);
             QVERIFY(QFileInfo::exists(jsonPath));
         }
 
         // Reload from disk and verify custom recipe persisted and applies cleanly
         EditRecipes reloaded(jsonPath);
         QCOMPARE(reloaded.userRecipeCount(), 1);
-        QCOMPARE(reloaded.recipes().size(), 7);
+        QCOMPARE(reloaded.recipes().size(), 8);
 
         QString customId;
         for (const QVariant &v : reloaded.recipes()) {
@@ -848,7 +855,7 @@ private slots:
 
         QVERIFY(reloaded.deleteRecipe(customId));
         QCOMPARE(reloaded.userRecipeCount(), 0);
-        QCOMPARE(reloaded.recipes().size(), 6);
+        QCOMPARE(reloaded.recipes().size(), 7);
     }
 
     void previewCacheRenderAndInvalidation() {
@@ -1686,6 +1693,194 @@ private slots:
         }), 0);
         const MediaProbe prCli = Backend::probeFile(ffprobe, outCli);
         QVERIFY(prCli.ok && prCli.hasVideo && prCli.hasAudio);
+    }
+
+    void photoMontageBeatSyncTransitionsMotionAndSfxEndToEnd() {
+        // 1. Canvas size auto-clamping & even dimensions
+        int w = 0, h = 0;
+        Backend::computePhotoCanvasSize(2160, 3840, &w, &h);
+        QCOMPARE(w, 1080);
+        QCOMPARE(h, 1920);
+        Backend::computePhotoCanvasSize(3840, 2160, &w, &h);
+        QCOMPARE(w, 1920);
+        QCOMPARE(h, 1080);
+        Backend::computePhotoCanvasSize(3000, 3000, &w, &h);
+        QCOMPARE(w, 1080);
+        QCOMPARE(h, 1080);
+        Backend::computePhotoCanvasSize(321, 241, &w, &h);
+        QCOMPARE(w, 320);
+        QCOMPARE(h, 240);
+
+        // 2. All viral transitions map cleanly to FFmpeg xfade names
+        QCOMPARE(Backend::xfadeNameForTransition("cut"), QString());
+        QCOMPARE(Backend::xfadeNameForTransition("crossfade"), QString("fade"));
+        QCOMPARE(Backend::xfadeNameForTransition("flash"), QString("fadewhite"));
+        QCOMPARE(Backend::xfadeNameForTransition("fadeblack"), QString("fadeblack"));
+        QCOMPARE(Backend::xfadeNameForTransition("zoom"), QString("zoomin"));
+        QCOMPARE(Backend::xfadeNameForTransition("whip_left"), QString("slideleft"));
+        QCOMPARE(Backend::xfadeNameForTransition("whip_right"), QString("slideright"));
+        QCOMPARE(Backend::xfadeNameForTransition("glitch"), QString("pixelize"));
+
+        // 3. Synthetic PCM beat detection (4000 Hz mono with drum hits every 0.50s)
+        const int sr = 4000;
+        const int totalSamples = sr * 3;
+        QByteArray pcm(totalSamples * 2, 0);
+        auto addKick = [&](double sec) {
+            const int startSample = static_cast<int>(sec * sr);
+            for (int k = 0; k < 240 && startSample + k < totalSamples; ++k) {
+                const double env = std::exp(-static_cast<double>(k) / 60.0);
+                const qint16 val = static_cast<qint16>(26000.0 * env * std::sin(2.0 * M_PI * 100.0 * k / sr));
+                std::memcpy(pcm.data() + (startSample + k) * 2, &val, sizeof(qint16));
+            }
+        };
+        addKick(0.50);
+        addKick(1.00);
+        addKick(1.50);
+        addKick(2.00);
+        addKick(2.50);
+
+        const QList<double> beats = Backend::detectBeatsFromPcm(pcm, sr, 0.28, 10.0);
+        QVERIFY2(beats.size() >= 4, qPrintable(QString("Expected >= 4 beats, got %1").arg(beats.size())));
+        QVERIFY(std::abs(beats.first() - 0.50) < 0.08);
+        QVERIFY(std::abs(beats.at(1) - 1.00) < 0.08);
+
+        // 4. Safe xfade clamping on ultra-fast 0.3s beat cuts with large requested transitionDuration
+        ExportOptions fastOpts;
+        fastOpts.videoPath = "/tmp/p1.jpg";
+        fastOpts.clipPaths = {"/tmp/p1.jpg", "/tmp/p2.jpg", "/tmp/p3.jpg"};
+        fastOpts.clipDurations = {0.30, 0.30, 0.30};
+        fastOpts.clipIsImage = {true, true, true};
+        fastOpts.clipHasAudio = {false, false, false};
+        fastOpts.videoWidth = 320;
+        fastOpts.videoHeight = 240;
+        fastOpts.videoDuration = 0.70;
+        fastOpts.clipTransition = "flash";
+        fastOpts.transitionDuration = 0.60; // larger than 0.30s clips -> must clamp to 0.135s!
+        fastOpts.photoMotion = "zoom_punch";
+        fastOpts.transitionSfx = "whoosh";
+        fastOpts.sfxVolume = 0.8;
+        fastOpts.tempOutputPath = "/tmp/.fast.mp4";
+        const QString fastCmd = Backend::buildFfmpegArgs(fastOpts).join(' ');
+        QVERIFY(fastCmd.contains("xfade=transition=fadewhite:duration=0.135:"));
+        QVERIFY(fastCmd.contains("zoompan="));
+        QVERIFY(fastCmd.contains("anoisesrc=c=pink"));
+
+        // 5. Real FFmpeg end-to-end tests: mixed-size photos + video, beat sync, all transitions,
+        //    photo motions, synthesized & custom SFX, timed SFX hits, undo/redo, recipe, and CLI!
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        const QString ffprobe = QStandardPaths::findExecutable("ffprobe");
+        if (ffmpeg.isEmpty() || ffprobe.isEmpty())
+            QSKIP("ffmpeg/ffprobe not installed");
+
+        QTemporaryDir dir;
+        const QString p1 = dir.filePath("photo1.jpg");
+        const QString p2 = dir.filePath("photo2.png");
+        const QString p3 = dir.filePath("photo3.webp");
+        const QString vClip = dir.filePath("clip4.mp4");
+        const QString beatAudio = dir.filePath("beats.wav");
+        const QString customSfx = dir.filePath("pop.wav");
+
+        auto runFf = [&](const QStringList &a) {
+            QProcess p;
+            p.start(ffmpeg, a);
+            return p.waitForFinished(15000) && p.exitCode() == 0;
+        };
+        // Mixed resolutions & formats (portrait, landscape, square)
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#e63946:s=360x640:d=0.1", "-vframes", "1", p1}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#457b9d:s=640x360:d=0.1", "-vframes", "1", p2}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "color=c=#2a9d8f:s=400x400:d=0.1", "-vframes", "1", p3}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.8",
+                       "-f", "lavfi", "-i", "sine=frequency=440:duration=0.8",
+                       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", vClip}));
+        // Rhythmic 2 Hz beat track (pulses every 0.5s)
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi",
+                       "-i", "aevalsrc='0.85*sin(2*PI*90*t)*exp(-mod(t,0.5)*18)':s=44100:d=4.0",
+                       beatAudio}));
+        QVERIFY(runFf({"-v", "error", "-y", "-f", "lavfi",
+                       "-i", "aevalsrc='0.7*sin(2*PI*880*t)*exp(-t*20)':s=44100:d=0.25",
+                       customSfx}));
+
+        // Multi-file picker + photo montage state + undo/redo
+        FakeFilePicker picker;
+        picker.nextOpenPaths = {p1, p2, p3};
+        Backend backend(&picker, dir.path());
+        backend.pickVideo();
+        QCOMPARE(backend.clipCount(), 3);
+        QVERIFY(backend.hasPhotos());
+        QCOMPARE(backend.photoCount(), 3);
+        QVERIFY(backend.canExport());
+        QVERIFY(backend.hasHeavyEffects());
+        QVERIFY(!backend.losslessVideo());
+
+        // Tempo preset + per-clip duration + undo/redo
+        backend.applyUniformPhotoDuration(0.5);
+        QCOMPARE(backend.defaultPhotoDuration(), 0.5);
+        QCOMPARE(backend.clips().at(0).toMap().value("duration").toDouble(), 0.5);
+
+        backend.setClipDuration(1, 0.75);
+        QCOMPARE(backend.clips().at(1).toMap().value("duration").toDouble(), 0.75);
+        backend.undo();
+        QCOMPARE(backend.clips().at(1).toMap().value("duration").toDouble(), 0.5);
+        backend.redo();
+        QCOMPARE(backend.clips().at(1).toMap().value("duration").toDouble(), 0.75);
+
+        // Silent photo montage with Flash transition + Ken Burns + Shutter cut SFX -> outputs valid video + audio!
+        backend.setClipTransition("flash");
+        backend.setTransitionDuration(0.20);
+        backend.setPhotoMotion("ken_burns");
+        backend.setTransitionSfx("shutter");
+        backend.setSfxVolume(0.8);
+        QString err;
+        const QString outSilentSfx = dir.filePath("montage_shutter.mp4");
+        QVERIFY2(backend.exportToSync(outSilentSfx, &err), qPrintable(err));
+        const MediaProbe prSilent = Backend::probeFile(ffprobe, outSilentSfx);
+        QVERIFY(prSilent.ok && prSilent.hasVideo && prSilent.hasAudio);
+        QCOMPARE(prSilent.width, 360);
+        QCOMPARE(prSilent.height, 640);
+
+        // Beat-sync + mixed photo+video + Whip Left + Alternating Pan + custom SFX + timed SFX hit
+        QVERIFY(backend.addClip(vClip));
+        QCOMPARE(backend.clipCount(), 4);
+        QVERIFY(backend.setAudioPath(beatAudio));
+        QVERIFY2(backend.syncClipsToBeatsSync(&err), qPrintable(err));
+        QVERIFY(!backend.beatTimestamps().isEmpty());
+
+        backend.setClipTransition("whip_left");
+        backend.setPhotoMotion("alternating_pan");
+        backend.setTransitionSfxPath(customSfx);
+        QCOMPARE(backend.transitionSfx(), QString("custom"));
+        const QString hitId = backend.addSfxHit("bass_drop", 0.4, 0.9);
+        QVERIFY(!hitId.isEmpty());
+        QCOMPARE(backend.sfxHits().size(), 1);
+        backend.addSfxHit("flash_pop", 0.9, 0.7);
+        QCOMPARE(backend.sfxHits().size(), 2);
+
+        const QString outMixed = dir.filePath("montage_mixed.mp4");
+        QVERIFY2(backend.exportToSync(outMixed, &err), qPrintable(err));
+        const MediaProbe prMixed = Backend::probeFile(ffprobe, outMixed);
+        QVERIFY(prMixed.ok && prMixed.hasVideo && prMixed.hasAudio);
+
+        // Built-in "Beat-Sync Photo Edit" recipe + CLI montage flags E2E
+        EditRecipes recipes(dir.filePath("montage_recipes.json"));
+        QVERIFY(!recipes.findRecipeId("Beat-Sync Photo Edit").isEmpty());
+        const QString outCli = dir.filePath("montage_cli.mp4");
+        QCOMPARE(DubCli::run({
+            "dub", "edit", p1, beatAudio,
+            "--clip", p2,
+            "--clip", p3,
+            "--recipe", "Beat-Sync Photo Edit",
+            "--photo-dur", "0.45",
+            "--transition", "glitch",
+            "--transition-dur", "0.2",
+            "--photo-motion", "zoom_punch",
+            "--cut-sfx", "riser",
+            "--sfx-vol", "0.75",
+            "--sfx-hit", "whoosh@0.3",
+            "--sfx-hit", "type=bass_drop:at=0.7:vol=0.85",
+            "-o", outCli, "--json"
+        }), 0);
+        const MediaProbe prCliMontage = Backend::probeFile(ffprobe, outCli);
+        QVERIFY(prCliMontage.ok && prCliMontage.hasVideo && prCliMontage.hasAudio);
     }
 
 private:

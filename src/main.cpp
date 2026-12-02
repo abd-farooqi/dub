@@ -25,7 +25,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("dub");
-    app.setApplicationVersion("0.6.0");
+    app.setApplicationVersion("0.7.0");
     app.setDesktopFileName("dub");
     app.setWindowIcon(QIcon::fromTheme("dub"));
 
@@ -43,13 +43,37 @@ int main(int argc, char *argv[]) {
     AudioLibrary library(&picker);
     EditRecipes recipes;
 
-    // Allow launching with `dub [open] video.mp4 [audio.mp4]`
+    // Allow launching with `dub [open] video.mp4 [audio.mp4]` or multiple photos/clips.
     const QStringList args = app.arguments();
-    int fileIdx = (args.size() >= 2 && args[1] == "open") ? 2 : 1;
-    if (args.size() > fileIdx && QFileInfo::exists(args[fileIdx]))
-        backend.setVideoPath(args[fileIdx]);
-    if (args.size() > fileIdx + 1 && QFileInfo::exists(args[fileIdx + 1]))
-        backend.setAudioPath(args[fileIdx + 1]);
+    const int fileIdx = (args.size() >= 2 && args[1] == "open") ? 2 : 1;
+    QStringList visualFiles;
+    QString audioFile;
+    static const QStringList audioOnlyExts{"mp3", "m4a", "wav", "flac", "ogg", "opus", "aac"};
+    for (int i = fileIdx; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (!QFileInfo::exists(arg))
+            continue;
+        const QString ext = QFileInfo(arg).suffix().toLower();
+        if (audioOnlyExts.contains(ext)) {
+            if (audioFile.isEmpty())
+                audioFile = arg;
+        } else if (visualFiles.isEmpty()) {
+            visualFiles << arg;
+        } else if (Backend::isImagePath(arg) || Backend::isImagePath(visualFiles.first())) {
+            visualFiles << arg;
+        } else if (audioFile.isEmpty()) {
+            // Preserve `dub open target_video.mp4 audio_source_video.mp4` behavior.
+            audioFile = arg;
+        } else {
+            visualFiles << arg;
+        }
+    }
+    if (visualFiles.size() == 1)
+        backend.setVideoPath(visualFiles.first());
+    else if (visualFiles.size() > 1)
+        backend.setMediaPaths(visualFiles);
+    if (!audioFile.isEmpty())
+        backend.setAudioPath(audioFile);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

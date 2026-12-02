@@ -58,6 +58,8 @@ Item {
                                            backend.speedRampEnabled ||
                                            backend.zoomLevel > 1.01 ||
                                            backend.cameraMotion !== "none" ||
+                                           (backend.clipCount >= 2 && backend.clipTransition !== "cut") ||
+                                           (backend.hasPhotos && backend.photoMotion !== "none") ||
                                            backend.aspectRatio !== "original" ||
                                            backend.flipHorizontal ||
                                            backend.rotateDegrees !== 0 ||
@@ -71,7 +73,9 @@ Item {
                                           backend.audioEffect !== "none" ||
                                           backend.audioPitch !== 0 ||
                                           Math.abs(backend.audioBass) > 0.1 ||
-                                          Math.abs(backend.audioTreble) > 0.1
+                                          Math.abs(backend.audioTreble) > 0.1 ||
+                                          backend.transitionSfx !== "none" ||
+                                          backend.sfxHits.length > 0
     readonly property bool hasTextEdits: backend.overlayText.trim() !== "" ||
                                          backend.subtitlePath !== "" ||
                                          (backend.useHardwareEncode && backend.hwEncoderAvailable)
@@ -1079,8 +1083,142 @@ Item {
                     }
 
                     // ================================================================
-                    // TAB 3: MOTION, ZOOM, SPEED, ASPECT & STABILIZE
+                    // TAB 3: MONTAGE TRANSITIONS, MOTION, ZOOM, SPEED & ASPECT
                     // ================================================================
+                    // 3.0. Photo Montage, Transitions & Beat-Sync
+                    Rectangle {
+                        visible: root.activeTab === 3
+                        Layout.fillWidth: true
+                        implicitHeight: montageCol.implicitHeight + 22
+                        radius: theme.radius
+                        color: "#101014"
+                        border.color: (backend.clipTransition !== "cut" || backend.photoMotion !== "none")
+                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                            : "#25252e"
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: montageCol
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    text: qsTr("MONTAGE TRANSITIONS & PHOTO MOTION")
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 0.8
+                                    color: "#8e8e98"
+                                }
+                                Item { Layout.fillWidth: true }
+                                PillButton {
+                                    text: backend.detectingBeats ? qsTr("Syncing…") : qsTr("Sync to Beat")
+                                    active: backend.beatTimestamps.length > 0
+                                    enabled: !backend.exporting && !backend.detectingBeats && backend.hasAudio && backend.clipCount > 1 && backend.hasPhotos
+                                    onClicked: backend.syncClipsToBeats()
+                                }
+                            }
+
+                            Label { text: qsTr("Clip transition"); font.pixelSize: 11; color: "#b4b4be" }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                Repeater {
+                                    model: {
+                                        var _ = translator.language
+                                        return [
+                                            { id: "cut", label: qsTr("Hard Cut") },
+                                            { id: "crossfade", label: qsTr("Crossfade") },
+                                            { id: "flash", label: qsTr("Flash") },
+                                            { id: "fadeblack", label: qsTr("Dip Black") },
+                                            { id: "zoom", label: qsTr("Zoom") },
+                                            { id: "whip_left", label: qsTr("Whip Left") },
+                                            { id: "whip_right", label: qsTr("Whip Right") },
+                                            { id: "glitch", label: qsTr("Glitch") }
+                                        ]
+                                    }
+                                    delegate: PillButton {
+                                        text: modelData.label
+                                        active: backend.clipTransition === modelData.id
+                                        enabled: !backend.exporting
+                                        onClicked: backend.clipTransition = modelData.id
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: backend.clipTransition !== "cut"
+                                spacing: 8
+                                Label { Layout.preferredWidth: 82; text: qsTr("Transition len"); font.pixelSize: 11; color: "#b4b4be" }
+                                Slider {
+                                    Layout.fillWidth: true; implicitHeight: 24; from: 0.15; to: 0.60; stepSize: 0.05
+                                    value: backend.transitionDuration; enabled: !backend.exporting
+                                    onMoved: backend.transitionDuration = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 38; horizontalAlignment: Text.AlignRight; font.pixelSize: 11; font.family: "monospace"
+                                    text: { var _ = translator.language; return backend.transitionDuration.toLocaleString(Qt.locale(), 'f', 2) + "s" }
+                                    color: theme.accent
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; height: 1; color: "#20202a" }
+
+                            Label { text: qsTr("Still photo motion"); font.pixelSize: 11; color: "#b4b4be" }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                Repeater {
+                                    model: {
+                                        var _ = translator.language
+                                        return [
+                                            { id: "none", label: qsTr("Static") },
+                                            { id: "ken_burns", label: qsTr("Ken Burns") },
+                                            { id: "zoom_punch", label: qsTr("Zoom Punch") },
+                                            { id: "alternating_pan", label: qsTr("Alt Pan") }
+                                        ]
+                                    }
+                                    delegate: PillButton {
+                                        text: modelData.label
+                                        active: backend.photoMotion === modelData.id
+                                        enabled: !backend.exporting
+                                        onClicked: backend.photoMotion = modelData.id
+                                    }
+                                }
+                            }
+
+                            Label { text: qsTr("Photo tempo presets"); font.pixelSize: 11; color: "#b4b4be" }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                Repeater {
+                                    model: {
+                                        var _ = translator.language
+                                        return [
+                                            { sec: 0.3, label: qsTr("0.3s Fast") },
+                                            { sec: 0.5, label: qsTr("0.5s Beat") },
+                                            { sec: 1.0, label: qsTr("1.0s Snap") },
+                                            { sec: 1.5, label: qsTr("1.5s Chill") },
+                                            { sec: 2.5, label: qsTr("2.5s Story") }
+                                        ]
+                                    }
+                                    delegate: PillButton {
+                                        text: modelData.label
+                                        active: Math.abs(backend.defaultPhotoDuration - modelData.sec) < 0.04
+                                        enabled: !backend.exporting
+                                        onClicked: backend.applyUniformPhotoDuration(modelData.sec)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 3a. Zoom & Camera Motion
                     Rectangle {
                         visible: root.activeTab === 3
@@ -1502,8 +1640,213 @@ Item {
                     }
 
                     // ================================================================
-                    // TAB 4: AUDIO FX, VOICE POLISH, PITCH, EQ & SILENCE REMOVAL
+                    // TAB 4: SOUND EFFECTS (SFX), AUDIO FX, VOICE POLISH & SILENCE
                     // ================================================================
+                    // 4.0. Transition SFX & Timed SFX Hits
+                    Rectangle {
+                        id: sfxCard
+                        property string selectedHitType: "whoosh"
+                        function sfxLabel(typeId) {
+                            var _ = translator.language
+                            var map = {
+                                "whoosh": qsTr("Whoosh"), "bass_drop": qsTr("Bass Drop"),
+                                "flash_pop": qsTr("Flash Pop"), "shutter": qsTr("Shutter"),
+                                "riser": qsTr("Riser"), "custom": qsTr("Custom")
+                            }
+                            return map[typeId] || typeId
+                        }
+                        visible: root.activeTab === 4
+                        Layout.fillWidth: true
+                        implicitHeight: sfxCol.implicitHeight + 22
+                        radius: theme.radius
+                        color: "#101014"
+                        border.color: (backend.transitionSfx !== "none" || backend.sfxHits.length > 0)
+                            ? Qt.rgba(251 / 255, 146 / 255, 60 / 255, 0.50)
+                            : "#25252e"
+                        border.width: 1
+
+                        ColumnLayout {
+                            id: sfxCol
+                            anchors.fill: parent
+                            anchors.margins: 11
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    text: qsTr("TRANSITION & TIMED SFX")
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 0.8
+                                    color: "#8e8e98"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Button {
+                                    text: qsTr("Clear")
+                                    flat: true
+                                    visible: backend.transitionSfx !== "none" || backend.sfxHits.length > 0
+                                    implicitHeight: 24
+                                    leftPadding: 6; rightPadding: 6; topPadding: 0; bottomPadding: 0
+                                    font.pixelSize: 11
+                                    enabled: !backend.exporting
+                                    onClicked: {
+                                        backend.clearTransitionSfx()
+                                        backend.clearSfxHits()
+                                    }
+                                }
+                            }
+
+                            Label { text: qsTr("Sound on every cut"); font.pixelSize: 11; color: "#b4b4be" }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                Repeater {
+                                    model: {
+                                        var _ = translator.language
+                                        return [
+                                            { id: "none", label: qsTr("None") },
+                                            { id: "whoosh", label: qsTr("Whoosh") },
+                                            { id: "bass_drop", label: qsTr("Bass Drop") },
+                                            { id: "flash_pop", label: qsTr("Flash Pop") },
+                                            { id: "shutter", label: qsTr("Shutter") },
+                                            { id: "riser", label: qsTr("Riser") }
+                                        ]
+                                    }
+                                    delegate: PillButton {
+                                        text: modelData.label
+                                        active: backend.transitionSfx === modelData.id
+                                        enabled: !backend.exporting
+                                        onClicked: backend.transitionSfx = modelData.id
+                                    }
+                                }
+                                PillButton {
+                                    text: backend.transitionSfx === "custom" && backend.transitionSfxName !== ""
+                                        ? backend.transitionSfxName
+                                        : qsTr("Custom File…")
+                                    active: backend.transitionSfx === "custom"
+                                    enabled: !backend.exporting
+                                    onClicked: backend.pickTransitionSfx()
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label { Layout.preferredWidth: 74; text: qsTr("SFX volume"); font.pixelSize: 11; color: "#b4b4be" }
+                                Slider {
+                                    Layout.fillWidth: true; implicitHeight: 24; from: 0.0; to: 1.0; stepSize: 0.05
+                                    value: backend.sfxVolume; enabled: !backend.exporting
+                                    onMoved: backend.sfxVolume = value
+                                }
+                                Label {
+                                    Layout.preferredWidth: 38; horizontalAlignment: Text.AlignRight; font.pixelSize: 11; font.family: "monospace"
+                                    text: Math.round(backend.sfxVolume * 100) + "%"
+                                    color: (backend.transitionSfx !== "none" || backend.sfxHits.length > 0) ? theme.accent : "#8e8e98"
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; height: 1; color: "#20202a" }
+
+                            Label { text: qsTr("Timed SFX hits (at playhead)"); font.pixelSize: 11; color: "#b4b4be" }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                ComboBox {
+                                    id: hitTypeCombo
+                                    Layout.preferredWidth: 120
+                                    implicitHeight: 28
+                                    font.pixelSize: 11
+                                    enabled: !backend.exporting
+                                    Material.roundedScale: theme.radius
+                                    textRole: "label"
+                                    valueRole: "id"
+                                    model: {
+                                        var _ = translator.language
+                                        return [
+                                            { id: "whoosh", label: qsTr("Whoosh") },
+                                            { id: "bass_drop", label: qsTr("Bass Drop") },
+                                            { id: "flash_pop", label: qsTr("Flash Pop") },
+                                            { id: "shutter", label: qsTr("Shutter") },
+                                            { id: "riser", label: qsTr("Riser") }
+                                        ]
+                                    }
+                                    onActivated: function(idx) {
+                                        if (idx >= 0 && idx < model.length)
+                                            sfxCard.selectedHitType = model[idx].id
+                                    }
+                                }
+
+                                PillButton {
+                                    Layout.fillWidth: true
+                                    text: qsTr("+ Hit at %1").arg(backend.formatTime(root.currentPlayheadSec))
+                                    active: false
+                                    enabled: !backend.exporting && backend.hasVideo
+                                    onClicked: backend.addSfxHit(sfxCard.selectedHitType, root.currentPlayheadSec, backend.sfxVolume)
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                visible: backend.sfxHits.length > 0
+                                spacing: 4
+
+                                Repeater {
+                                    model: backend.sfxHits
+                                    delegate: Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: 28
+                                        radius: Math.min(4, theme.radius)
+                                        color: "#17171f"
+                                        border.color: "#2c2c38"
+                                        border.width: 1
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 8
+                                            anchors.rightMargin: 4
+                                            spacing: 6
+
+                                            Label {
+                                                text: "#" + (index + 1)
+                                                font.pixelSize: 10
+                                                font.family: "monospace"
+                                                font.weight: Font.Bold
+                                                color: "#fb923c"
+                                            }
+                                            Label {
+                                                text: modelData.type === "custom" && modelData.customName !== ""
+                                                    ? modelData.customName
+                                                    : sfxCard.sfxLabel(modelData.type)
+                                                font.pixelSize: 11
+                                                color: "#e6e6ee"
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: "@ " + backend.formatTime(modelData.timestamp)
+                                                font.pixelSize: 10
+                                                font.family: "monospace"
+                                                color: "#9a9aa6"
+                                            }
+                                            Button {
+                                                text: "×"
+                                                flat: true
+                                                implicitWidth: 22; implicitHeight: 22
+                                                leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                                                font.pixelSize: 13
+                                                enabled: !backend.exporting
+                                                onClicked: backend.removeSfxHit(modelData.id)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4a. Audio & Voice Effects
                     Rectangle {
                         visible: root.activeTab === 4
                         Layout.fillWidth: true

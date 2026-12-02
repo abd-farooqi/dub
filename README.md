@@ -2,23 +2,25 @@
 
 ![Dub screenshot](screenshot.png)
 
-Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video editing and audio swapping — load one or more clips, preview live visual edits & `9:16` safe-zone guides at 60fps, auto-duck music under clean speech, remove dead air in one click, export to MP4 / Target Size MB / GIF / Audio-Only / PNG frame with live progress & cancel, and automate batch workflows from the CLI.
+Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video editing, **Photo-to-Edit Montage Mode**, and audio swapping — combine videos or batches of photos with 1-click beat-synced cuts, viral transitions, photo motion, and synthesized/custom sound effects, preview live visual edits & `9:16` safe-zone guides at 60fps, auto-duck music under clean speech, remove dead air in one click, export to MP4 / Target Size MB / GIF / Audio-Only / PNG frame with live progress & cancel, and automate batch workflows from the CLI.
 
 ## Features
 
+- **Photo-to-Edit Montage Mode & Beat-Sync Auto-Cut:** Drop or multi-select 10–30+ photos (`.jpg`, `.png`, `.webp`, `.bmp`, `.tif`) and/or videos at once (`+ Photos` / `+ Clip`), auto-size mixed aspect ratios cleanly up to 1080p (`force_original_aspect_ratio=increase,crop`), hit **Sync to Beat** to analyze audio peaks and align photo cuts to beat drops, or pick 1-click tempo presets (`0.3s Fast`, `0.5s Beat`, `1.0s Snap`, `1.5s Chill`, `2.5s Story`) with per-photo duration chips.
+- **Viral Edit Transitions, Alive Photo Motion & Sound Effects (SFX):** 8 `xfade` transitions (`Hard Cut`, `Crossfade`, `Flash`, `Dip Black`, `Zoom`, `Whip Left`, `Whip Right`, `Glitch`) with safe auto-clamped duration (`0.15s–0.60s`), per-photo motion (`Ken Burns`, `Zoom Punch`, `Alt Pan`), built-in synthesized **Transition SFX** (`Whoosh`, `Bass Drop`, `Flash Pop`, `Shutter`, `Riser`, or custom `.wav`/`.mp3`/`.m4a` file), and **Timed SFX Hits** placed at exact playhead seconds with amber timeline markers.
 - **12 Cinematic Color Looks, Fine Sliders & `.cube` 3D LUTs:** Real-time 60fps preview of 12 color presets (`Warm`, `Moody`, `Vivid`, `Crisp`, `B&W`, `Teal & Orange`, `Vintage`, `Cyberpunk`, `Noir`, `Sepia`, `Pastel`, `Golden Hour`), fine-tuning sliders (`Brightness`, `Contrast`, `Saturation`, `Warmth`, `Exposure`, `Sharpness / Soft Focus`), radial `Vignette`, and `.cube` **3D LUT** (`lut3d`).
 - **Creative Visual FX, Overlays & Frames:** One-click stylization (`VHS Retro`, `RGB Glitch`, `Dreamy Glow`, `Pixel Art`, `Sketch`, `Light Trails`, `Mirror Split`, `Invert`), stackable polish sliders (`Film Grain`, `RGB Shift`, `Soft Bloom`, `Focus Blur`), **Cinema 2.35:1 letterbox bars**, and border frames (`Thin White`, `Polaroid`, `Film Strip`).
 - **Targeted Per-Pixel & Per-Second Effect Layers (`F`):** Press `F` (or click **FX Area**) to drag over any pixel box on the video—or enter exact `X, Y, W, H` pixels down to `1×1`—and set an exact `Start–End` second range (with 1-click **In** / **Out** playhead buttons and cyan span markers right on the timeline). Stack as many independent layers (`Blur`, `Pixelate`, `Glitch`, `VHS`, `B&W`, `Warm`, `Cyberpunk`, `Sepia`, `Invert`, `Sketch`, `Vivid`, `Brighten`, `Darken`, `Grain`, `RGB Shift`, `Bloom`) as you want!
 - **Zoom, Dynamic Camera Motion, Speed & Reframe:** Static **Punch Zoom** (`1.0×–2.0×`), 6 camera motions (`Zoom In`, `Zoom Out`, `Pan Left`, `Pan Right`, `Handheld Shake`, `Beat Pulse`), `0.25×–2.0×` speed with smooth slow-mo (`60fps Blend` / `Optical Flow`) + 1-segment **Speed Ramp**, `9:16` / `4:5` / `1:1` / `16:9` **Crop & Fill** (drag-to-pan focal point) & **Blur Background**, `Flip H`, `Rotate`, `Reverse` / `Boomerang`, freeze frames, and 2-pass `vidstab` stabilization.
 - **Audio & Voice FX, EQ, Auto-Duck & Clean Speech:** 9 audio FX (`Studio Reverb`, `Concert Hall`, `Slowed + Reverb`, `Lo-Fi Radio`, `Telephone`, `Bass Boost`, `Stereo Wide`, `Underwater`, `Synth Flanger`), **Pitch Shift** (`-6..+6` semitones), **Bass & Treble EQ**, **Auto-Duck Music** (`sidechaincompress`), **Clean Speech** (`highpass=f=80,afftdn,speechnorm`), and 1-click **Silence / Dead-Air Removal** (Auto Jump-Cut).
-- **Styled Text Overlays, AI Auto-Captions & 6 Built-In Recipes:** 5 typography styles (`Dark Pill`, `Bold Outline`, `Accent Neon`, `Minimal`, `Cinema Yellow`) × 3 sizes, local `whisper` **Auto-Captions**, 6 built-in starter recipes (**Clean Reel (9:16)**, **Moody Slow-Mo**, **Crisp 1080p Polish**, **Cinematic 2.35:1**, **VHS Retro Aesthetic**, **Slowed + Reverb Vibe**), plus custom recipes saved to `~/.config/dub/recipes.json`.
-- **Multi-Format Exports, Real Progress + Cancel, Multi-Clip & Global Undo/Redo:** Live `-progress pipe:1` progress bar + ETA + Cancel, `MP4` (lossless `-c:v copy` when no video edits are active), **Target Size** (`10 MB` / `16 MB` / `25 MB` 2-pass `libx264`), palette-optimized `GIF`, **Audio Only** (`.m4a`/`.mp3`), **Save Frame PNG** (`C`), **Safe-Zone Guides** (`G`), **Multi-Clip Joiner** (`Cut` / `Crossfade`), and 50-step global Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- **Styled Text Overlays, AI Auto-Captions & 7 Built-In Recipes:** 5 typography styles (`Dark Pill`, `Bold Outline`, `Accent Neon`, `Minimal`, `Cinema Yellow`) × 3 sizes, local `whisper` **Auto-Captions**, 7 built-in starter recipes (**Clean Reel (9:16)**, **Moody Slow-Mo**, **Crisp 1080p Polish**, **Cinematic 2.35:1**, **VHS Retro Aesthetic**, **Slowed + Reverb Vibe**, **Beat-Sync Photo Edit**), plus custom recipes saved to `~/.config/dub/recipes.json`.
+- **Multi-Format Exports, Real Progress + Cancel, Multi-Clip & Global Undo/Redo:** Live `-progress pipe:1` progress bar + ETA + Cancel, `MP4` (lossless `-c:v copy` when no video edits are active), **Target Size** (`10 MB` / `16 MB` / `25 MB` 2-pass `libx264`), palette-optimized `GIF`, **Audio Only** (`.m4a`/`.mp3`), **Save Frame PNG** (`C`), **Safe-Zone Guides** (`G`), **Multi-Clip Joiner**, and 50-step global Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
 
 ## Keyboard Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `V` | Choose target video |
+| `V` | Choose target video or photos |
 | `L` | Load newest video from `~/Downloads` |
 | `A` | Choose audio or video source |
 | `U` | Download video or audio from URL (`yt-dlp`) |
@@ -45,10 +47,14 @@ Native Omarchy desktop app (C++ / Qt Quick) for instant-feedback creator video e
 ## CLI Mode & Agent Skill
 
 ```bash
-# Edit a video with a saved or built-in recipe and optional overrides
-dub edit <video|latest> \
-  [--recipe "Clean Reel (9:16)"] \
-  [--clip extra.mp4 --transition cut|crossfade] \
+# Edit a video or build a beat-synced photo montage with a recipe and overrides
+dub edit <video|photo|latest> [audio-source] \
+  [--recipe "Beat-Sync Photo Edit"] \
+  [--clip photo2.jpg --clip photo3.png --photo-dur 0.5 --beat-sync] \
+  [--transition cut|crossfade|flash|fadeblack|zoom|whip_left|whip_right|glitch --transition-dur 0.25] \
+  [--photo-motion none|ken_burns|zoom_punch|alternating_pan] \
+  [--cut-sfx none|whoosh|bass_drop|flash_pop|shutter|riser|hit.wav --sfx-vol 0.8] \
+  [--sfx-hit "bass_drop@0.5" --sfx-hit "type=whoosh:at=1.2:vol=0.9"] \
   [--trim-start 0:02 --trim-end 0:15] \
   [--remove-silence] [--clean-speech] \
   [--speed 0.75 --smooth off|blend|optical] \

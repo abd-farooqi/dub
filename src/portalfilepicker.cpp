@@ -94,6 +94,29 @@ void PortalFilePicker::openFile(const QString &title, const QString &filterName,
     startRequest("OpenFile", title, options, std::move(callback));
 }
 
+void PortalFilePicker::openFiles(const QString &title, const QString &filterName,
+                                 const QStringList &patterns, const QString &startDir,
+                                 MultiCallback callback) {
+    QVariantMap options;
+    options.insert("modal", true);
+    options.insert("multiple", true);
+
+    if (!patterns.isEmpty()) {
+        PortalFilter filter;
+        filter.name = filterName;
+        for (const QString &pat : patterns)
+            filter.rules.append({0u, pat});
+        QList<PortalFilter> filters{filter};
+        options.insert("filters", QVariant::fromValue(filters));
+    }
+
+    const QByteArray folder = toPortalFolder(startDir);
+    if (!folder.isEmpty())
+        options.insert("current_folder", folder);
+
+    startRequest("OpenFile", title, options, nullptr, std::move(callback));
+}
+
 void PortalFilePicker::openFolder(const QString &title, const QString &startDir,
                                   Callback callback) {
     QVariantMap options;
@@ -122,10 +145,15 @@ void PortalFilePicker::saveFile(const QString &title, const QString &suggestedNa
 }
 
 void PortalFilePicker::startRequest(const QString &method, const QString &title,
-                                    const QVariantMap &options, Callback callback) {
+                                    const QVariantMap &options, Callback callback,
+                                    MultiCallback multiCallback) {
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
-        callback({}, tr("D-Bus session bus is unavailable."));
+        const QString err = tr("D-Bus session bus is unavailable.");
+        if (multiCallback)
+            multiCallback({}, err);
+        else if (callback)
+            callback({}, err);
         return;
     }
 
@@ -147,6 +175,7 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
 
     m_activeRequestPath = expectedPath;
     m_pendingCallback = std::move(callback);
+    m_pendingMultiCallback = std::move(multiCallback);
 
     bus.connect("org.freedesktop.portal.Desktop", expectedPath,
                 "org.freedesktop.portal.Request", "Response",
@@ -163,9 +192,14 @@ void PortalFilePicker::startRequest(const QString &method, const QString &title,
                        this, SLOT(onPortalResponse(uint,QVariantMap)));
         m_activeRequestPath.clear();
         auto cb = std::move(m_pendingCallback);
+        auto mcb = std::move(m_pendingMultiCallback);
         m_pendingCallback = nullptr;
-        if (cb)
-            cb({}, tr("File chooser portal error: %1").arg(reply.error().message()));
+        m_pendingMultiCallback = nullptr;
+        const QString err = tr("File chooser portal error: %1").arg(reply.error().message());
+        if (mcb)
+            mcb({}, err);
+        else if (cb)
+            cb({}, err);
         return;
     }
 
@@ -191,18 +225,38 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
     }
 
     auto cb = std::move(m_pendingCallback);
+    auto mcb = std::move(m_pendingMultiCallback);
     m_pendingCallback = nullptr;
-    if (!cb)
+    m_pendingMultiCallback = nullptr;
+    if (!cb && !mcb)
         return;
 
     if (response != 0) {
-        cb({}, {});
+        if (mcb)
+            mcb({}, {});
+        else
+            cb({}, {});
         return;
     }
 
     const QStringList uris = results.value("uris").toStringList();
     if (uris.isEmpty()) {
-        cb({}, {});
+        if (mcb)
+            mcb({}, {});
+        else
+            cb({}, {});
+        return;
+    }
+
+    if (mcb) {
+        QStringList paths;
+        paths.reserve(uris.size());
+        for (const QString &u : uris) {
+            const QString local = QUrl(u).toLocalFile();
+            if (!local.isEmpty())
+                paths.append(local);
+        }
+        mcb(paths, {});
         return;
     }
 

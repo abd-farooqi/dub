@@ -58,15 +58,17 @@ ApplicationWindow {
         var dur = win.activeTimelineDuration()
         var clamped = Math.max(0.0, Math.min(dur, seconds))
         win.previewPositionSec = clamped
-        var targetSrc = win.usingRenderedPreview ? backend.previewCacheUrl : backend.videoUrl
-        if (videoPlayer.source !== targetSrc)
-            videoPlayer.source = targetSrc
-        var targetMs = Math.round(clamped * 1000)
-        if (videoPlayer.playbackState === MediaPlayer.StoppedState) {
-            videoPlayer.pause()
-            win.videoHasFrame = true
+        if (!(backend.firstClipIsImage && !win.usingRenderedPreview)) {
+            var targetSrc = win.usingRenderedPreview ? backend.previewCacheUrl : backend.videoUrl
+            if (videoPlayer.source !== targetSrc)
+                videoPlayer.source = targetSrc
+            var targetMs = Math.round(clamped * 1000)
+            if (videoPlayer.playbackState === MediaPlayer.StoppedState) {
+                videoPlayer.pause()
+                win.videoHasFrame = true
+            }
+            videoPlayer.position = targetMs
         }
-        videoPlayer.position = targetMs
         if (audioPreview.playbackState === MediaPlayer.PlayingState && backend.hasAudio) {
             var relSec = win.usingRenderedPreview ? clamped : Math.max(0.0, clamped - backend.videoTrimStart)
             audioPreview.position = Math.round((backend.audioStart + relSec / Math.max(0.25, backend.playbackSpeed)) * 1000)
@@ -165,7 +167,7 @@ ApplicationWindow {
     function startSyncedPreview() {
         if (!backend.hasVideo && !backend.hasAudio)
             return
-        if (backend.hasVideo) {
+        if (backend.hasVideo && !(backend.firstClipIsImage && !win.usingRenderedPreview)) {
             if (win.usingRenderedPreview) {
                 videoPlayer.source = backend.previewCacheUrl
                 var startR = (win.previewPositionSec > 0.05 && win.previewPositionSec < backend.effectiveDuration - 0.15)
@@ -230,16 +232,16 @@ ApplicationWindow {
             if (playbackState === MediaPlayer.PlayingState)
                 win.videoHasFrame = true
         }
-        onPositionChanged: {
+        onPositionChanged: function(pos) {
             if (playbackState === MediaPlayer.PlayingState)
-                win.previewPositionSec = position / 1000.0
+                win.previewPositionSec = pos / 1000.0
             if (playbackState !== MediaPlayer.PlayingState)
                 return
             if (win.usingRenderedPreview)
                 return
             var trimEndMs = Math.round((backend.videoTrimEnd > backend.videoTrimStart
                                         ? backend.videoTrimEnd : backend.videoDuration) * 1000)
-            if (trimEndMs > 500 && position >= trimEndMs)
+            if (trimEndMs > 500 && pos >= trimEndMs)
                 win.stopPreview()
         }
         onMediaStatusChanged: {
@@ -254,7 +256,7 @@ ApplicationWindow {
             volume: Math.min(1.0, backend.newAudioVolume)
             muted: backend.newAudioVolume <= 0.001
         }
-        onPositionChanged: {
+        onPositionChanged: function(pos) {
             if (playbackState !== MediaPlayer.PlayingState)
                 return
             // When previewing audio alone, stop after effective video duration if a video is loaded.
@@ -262,7 +264,7 @@ ApplicationWindow {
                 return
             var dur = backend.effectiveDuration
             if (videoPlayer.playbackState !== MediaPlayer.PlayingState && dur > 0.5 &&
-                position >= Math.round((backend.audioStart + dur) * 1000)) {
+                pos >= Math.round((backend.audioStart + dur) * 1000)) {
                 win.stopPreview()
             }
         }
@@ -578,9 +580,10 @@ ApplicationWindow {
                         anchors.fill: parent
                         onDropped: function(drop) {
                             if (drop.hasUrls && drop.urls.length > 0) {
-                                backend.setVideoPath(drop.urls[0].toString())
-                                for (var i = 1; i < drop.urls.length; i++)
-                                    backend.addClip(drop.urls[i].toString())
+                                var list = []
+                                for (var i = 0; i < drop.urls.length; i++)
+                                    list.push(drop.urls[i].toString())
+                                backend.setMediaPaths(list)
                             }
                         }
                     }
@@ -596,7 +599,9 @@ ApplicationWindow {
                             spacing: 6
 
                             Label {
-                                text: qsTr("1. TARGET VIDEO")
+                                text: backend.hasPhotos
+                                    ? qsTr("1. PHOTO MONTAGE")
+                                    : qsTr("1. TARGET VIDEO / PHOTOS")
                                 font.pixelSize: 11
                                 font.weight: Font.Bold
                                 font.letterSpacing: 0.8
@@ -680,7 +685,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Drop a video here")
+                                    text: qsTr("Drop video or photos here")
                                     font.pixelSize: 15
                                     font.weight: Font.Medium
                                     color: "#e6e6eb"
@@ -689,7 +694,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.fillWidth: true
                                     horizontalAlignment: Text.AlignHCenter
-                                    text: qsTr("Lossless copy by default — or trim, mask logos, and upscale to 1080p.")
+                                    text: qsTr("Edit videos, build beat-synced photo montages with viral transitions, or swap audio.")
                                     font.pixelSize: 12
                                     color: "#7f7f8a"
                                     wrapMode: Text.WordWrap
@@ -702,7 +707,7 @@ ApplicationWindow {
 
                                     Button {
                                         id: chooseVideoBtn
-                                        text: qsTr("Choose Video")
+                                        text: qsTr("Choose Video / Photos")
                                         enabled: !backend.exporting && !backend.downloading && backend.toolsAvailable
                                         onClicked: backend.pickVideo()
                                         leftPadding: 14
@@ -743,7 +748,7 @@ ApplicationWindow {
                                 id: videoCanvas
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumHeight: 175
+                                Layout.minimumHeight: (backend.clipCount > 1 || backend.hasPhotos) ? 128 : 175
                                 thumbUrl: backend.videoThumbUrl
                                 previewThumbUrl: backend.previewThumbUrl
                                 previewCacheReady: backend.previewCacheReady
@@ -867,6 +872,34 @@ ApplicationWindow {
                                             height: modelData.id === win.selectedFxLayerId ? 4 : 3
                                             radius: 2
                                             color: modelData.id === win.selectedFxLayerId ? "#38bdf8" : Qt.rgba(56 / 255, 189 / 255, 248 / 255, 0.72)
+                                        }
+                                    }
+
+                                    // Detected audio beat tick marks
+                                    Repeater {
+                                        model: backend.beatTimestamps
+                                        delegate: Rectangle {
+                                            visible: playheadBar.totalDur > 0.05 && modelData >= 0 && modelData <= playheadBar.totalDur
+                                            x: Math.max(0, Math.min(parent.width - 1, parent.width * (modelData / playheadBar.totalDur)))
+                                            y: -1
+                                            width: 1
+                                            height: parent.height + 2
+                                            color: Qt.rgba(1.0, 1.0, 1.0, 0.28)
+                                        }
+                                    }
+
+                                    // Timed SFX hit markers on the timeline
+                                    Repeater {
+                                        model: backend.sfxHits
+                                        delegate: Rectangle {
+                                            visible: playheadBar.totalDur > 0.05
+                                            property real tFrac: Math.max(0.0, Math.min(1.0, modelData.timestamp / playheadBar.totalDur))
+                                            x: Math.max(0, Math.min(parent.width - 4, parent.width * tFrac - 2))
+                                            y: parent.height
+                                            width: 4
+                                            height: 5
+                                            radius: 2
+                                            color: "#fb923c"
                                         }
                                     }
                                 }
@@ -1682,6 +1715,26 @@ ApplicationWindow {
                                         list.push({ label: qsTr("Zoom %1×").arg(Number(backend.zoomLevel.toFixed(2))), tab: 3 })
                                     if (backend.cameraMotion !== "none")
                                         list.push({ label: qsTr("Motion"), tab: 3 })
+                                    if (backend.clipCount >= 2 && backend.clipTransition !== "cut") {
+                                        var trNames = {
+                                            "crossfade": qsTr("Crossfade"), "flash": qsTr("Flash"),
+                                            "fadeblack": qsTr("Dip Black"), "zoom": qsTr("Zoom"),
+                                            "whip_left": qsTr("Whip Left"), "whip_right": qsTr("Whip Right"),
+                                            "glitch": qsTr("Glitch")
+                                        }
+                                        list.push({ label: trNames[backend.clipTransition] || backend.clipTransition, tab: 3 })
+                                    }
+                                    if (backend.hasPhotos && backend.photoMotion !== "none") {
+                                        var pmNames = {
+                                            "ken_burns": qsTr("Ken Burns"), "zoom_punch": qsTr("Zoom Punch"),
+                                            "alternating_pan": qsTr("Alt Pan")
+                                        }
+                                        list.push({ label: pmNames[backend.photoMotion] || backend.photoMotion, tab: 3 })
+                                    }
+                                    if (backend.clipCount >= 2 && backend.transitionSfx !== "none")
+                                        list.push({ label: qsTr("Cut SFX"), tab: 4 })
+                                    if (backend.sfxHits.length > 0)
+                                        list.push({ label: qsTr("SFX (%1)").arg(backend.sfxHits.length), tab: 4 })
                                     if (backend.aspectRatio !== "original")
                                         list.push({ label: backend.reframeMode === "blur" ? qsTr("%1 Blur").arg(backend.aspectRatio) : backend.aspectRatio, tab: 3 })
                                     if (backend.flipHorizontal)
@@ -1815,31 +1868,43 @@ ApplicationWindow {
                                 }
 
                                 Button {
+                                    text: qsTr("+ Photos")
+                                    flat: true
+                                    implicitHeight: 30
+                                    leftPadding: 7
+                                    rightPadding: 7
+                                    enabled: !backend.exporting && !backend.downloading
+                                    onClicked: backend.pickPhotos()
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add multiple photos to build a montage")
+                                }
+
+                                Button {
                                     text: qsTr("+ Clip")
                                     flat: true
                                     implicitHeight: 30
-                                    leftPadding: 8
-                                    rightPadding: 8
+                                    leftPadding: 7
+                                    rightPadding: 7
                                     enabled: !backend.exporting && !backend.downloading
                                     onClicked: backend.pickAdditionalClip()
                                     ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add another video clip to stitch in sequence")
+                                    ToolTip.text: qsTr("Add more videos or photos in sequence")
                                 }
 
                                 Button {
                                     text: qsTr("Change")
                                     flat: true
                                     implicitHeight: 30
-                                    leftPadding: 8
-                                    rightPadding: 8
+                                    leftPadding: 7
+                                    rightPadding: 7
                                     enabled: !backend.exporting && !backend.downloading
                                     onClicked: backend.pickVideo()
                                 }
                             }
 
-                            // Multi-clip concat queue strip (visible only when 2+ clips are queued)
+                            // Compact Photo / Multi-Clip Montage Strip (visible when 2+ clips or any photo is loaded)
                             Rectangle {
-                                visible: backend.clipCount > 1
+                                visible: backend.clipCount > 1 || backend.hasPhotos
                                 Layout.fillWidth: true
                                 implicitHeight: clipQueueCol.implicitHeight + 12
                                 radius: Math.min(4, theme.radius)
@@ -1853,115 +1918,332 @@ ApplicationWindow {
                                     anchors.margins: 6
                                     spacing: 5
 
+                                    // Row 1: Count badge + Transition picker + Photo Motion + Sync to Beat
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 6
+                                        spacing: 5
+
                                         Label {
                                             text: {
                                                 var _ = translator.language
+                                                if (backend.photoCount > 0 && backend.photoCount === backend.clipCount)
+                                                    return qsTr("%n photos", "", backend.clipCount)
                                                 return qsTr("%n clips", "", backend.clipCount)
                                             }
                                             font.pixelSize: 10
                                             font.weight: Font.Bold
                                             color: theme.accent
                                         }
-                                        Item { Layout.fillWidth: true }
-                                        Button {
-                                            id: cutTransBtn
-                                            text: qsTr("Cut")
-                                            implicitHeight: 22
-                                            leftPadding: 8
-                                            rightPadding: 8
+
+                                        ComboBox {
+                                            id: stripTransitionCombo
+                                            visible: backend.clipCount > 1
+                                            Layout.preferredWidth: 110
+                                            implicitHeight: 26
                                             topPadding: 0
                                             bottomPadding: 0
+                                            font.pixelSize: 10
                                             enabled: !backend.exporting
-                                            onClicked: backend.clipTransition = "cut"
-                                            contentItem: Label {
-                                                text: cutTransBtn.text
-                                                font.pixelSize: 10
-                                                font.weight: backend.clipTransition === "cut" ? Font.DemiBold : Font.Normal
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                                color: backend.clipTransition === "cut" ? theme.accentForeground : "#c4c4ce"
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "id"
+                                            model: {
+                                                var _ = translator.language
+                                                return [
+                                                    { id: "cut", label: qsTr("Hard Cut") },
+                                                    { id: "crossfade", label: qsTr("Crossfade") },
+                                                    { id: "flash", label: qsTr("Flash") },
+                                                    { id: "fadeblack", label: qsTr("Dip Black") },
+                                                    { id: "zoom", label: qsTr("Zoom") },
+                                                    { id: "whip_left", label: qsTr("Whip Left") },
+                                                    { id: "whip_right", label: qsTr("Whip Right") },
+                                                    { id: "glitch", label: qsTr("Glitch") }
+                                                ]
                                             }
-                                            background: Rectangle {
-                                                radius: Math.min(3, theme.radius)
-                                                color: backend.clipTransition === "cut" ? theme.accent : "#1c1c24"
-                                                border.color: backend.clipTransition === "cut" ? theme.accent : "#30303c"
-                                                border.width: 1
+                                            currentIndex: {
+                                                for (var i = 0; i < model.length; i++) {
+                                                    if (model[i].id === backend.clipTransition)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: function(idx) {
+                                                if (idx >= 0 && idx < model.length)
+                                                    backend.clipTransition = model[idx].id
                                             }
                                         }
+
+                                        ComboBox {
+                                            id: stripMotionCombo
+                                            visible: backend.hasPhotos
+                                            Layout.preferredWidth: 120
+                                            implicitHeight: 26
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            font.pixelSize: 10
+                                            enabled: !backend.exporting
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "id"
+                                            model: {
+                                                var _ = translator.language
+                                                return [
+                                                    { id: "none", label: qsTr("Static") },
+                                                    { id: "ken_burns", label: qsTr("Ken Burns") },
+                                                    { id: "zoom_punch", label: qsTr("Zoom Punch") },
+                                                    { id: "alternating_pan", label: qsTr("Alt Pan") }
+                                                ]
+                                            }
+                                            currentIndex: {
+                                                for (var i = 0; i < model.length; i++) {
+                                                    if (model[i].id === backend.photoMotion)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: function(idx) {
+                                                if (idx >= 0 && idx < model.length)
+                                                    backend.photoMotion = model[idx].id
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
                                         Button {
-                                            id: xfadeTransBtn
-                                            text: qsTr("Crossfade")
-                                            implicitHeight: 22
+                                            id: beatSyncBtn
+                                            visible: backend.clipCount > 1
+                                            text: backend.detectingBeats ? qsTr("Syncing…") : qsTr("Sync to Beat")
+                                            implicitHeight: 26
                                             leftPadding: 8
                                             rightPadding: 8
                                             topPadding: 0
                                             bottomPadding: 0
-                                            enabled: !backend.exporting
-                                            onClicked: backend.clipTransition = "crossfade"
+                                            enabled: !backend.exporting && !backend.detectingBeats && backend.hasAudio && backend.hasPhotos
+                                            onClicked: backend.syncClipsToBeats()
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: backend.hasAudio
+                                                ? qsTr("Analyze audio beats and auto-time photo cuts")
+                                                : qsTr("Add an audio track to sync photo cuts to beats")
                                             contentItem: Label {
-                                                text: xfadeTransBtn.text
+                                                text: beatSyncBtn.text
                                                 font.pixelSize: 10
-                                                font.weight: backend.clipTransition === "crossfade" ? Font.DemiBold : Font.Normal
+                                                font.weight: beatSyncBtn.enabled ? Font.DemiBold : Font.Normal
                                                 horizontalAlignment: Text.AlignHCenter
                                                 verticalAlignment: Text.AlignVCenter
-                                                color: backend.clipTransition === "crossfade" ? theme.accentForeground : "#c4c4ce"
+                                                color: !beatSyncBtn.enabled ? "#5e5e6a"
+                                                     : (backend.beatTimestamps.length > 0 ? theme.accentForeground : theme.accent)
                                             }
                                             background: Rectangle {
                                                 radius: Math.min(3, theme.radius)
-                                                color: backend.clipTransition === "crossfade" ? theme.accent : "#1c1c24"
-                                                border.color: backend.clipTransition === "crossfade" ? theme.accent : "#30303c"
+                                                color: !beatSyncBtn.enabled ? "#17171d"
+                                                     : (backend.beatTimestamps.length > 0 ? theme.accent : (beatSyncBtn.hovered ? "#282419" : "#1d1b15"))
+                                                border.color: beatSyncBtn.enabled ? theme.accent : "#2c2c38"
                                                 border.width: 1
                                             }
                                         }
                                     }
 
-                                    Flow {
+                                    // Row 2: Quick tempo presets (when photos loaded) + Cut SFX selector
+                                    RowLayout {
                                         Layout.fillWidth: true
+                                        visible: backend.hasPhotos || backend.clipCount > 1
                                         spacing: 4
 
+                                        Label {
+                                            visible: backend.hasPhotos
+                                            text: qsTr("Pace")
+                                            font.pixelSize: 10
+                                            color: "#8e8e98"
+                                        }
+
                                         Repeater {
-                                            model: backend.clips
-                                            delegate: Rectangle {
-                                                radius: Math.min(3, theme.radius)
-                                                color: "#1b1b24"
-                                                border.color: "#2d2d3a"
-                                                border.width: 1
-                                                implicitWidth: Math.min(200, clipChipRow.implicitWidth + 10)
-                                                implicitHeight: 24
+                                            model: backend.hasPhotos ? [
+                                                { sec: 0.3, tip: qsTr("Fast") },
+                                                { sec: 0.5, tip: qsTr("Beat") },
+                                                { sec: 1.0, tip: qsTr("Snap") },
+                                                { sec: 1.5, tip: qsTr("Chill") },
+                                                { sec: 2.5, tip: qsTr("Story") }
+                                            ] : []
+                                            delegate: Button {
+                                                id: paceChip
+                                                property bool isActive: Math.abs(backend.defaultPhotoDuration - modelData.sec) < 0.04
+                                                text: {
+                                                    var _ = translator.language
+                                                    return modelData.sec.toLocaleString(Qt.locale(), 'f', 1) + "s"
+                                                }
+                                                implicitHeight: 22
+                                                leftPadding: 6
+                                                rightPadding: 6
+                                                topPadding: 0
+                                                bottomPadding: 0
+                                                enabled: !backend.exporting
+                                                onClicked: backend.applyUniformPhotoDuration(modelData.sec)
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: modelData.tip
+                                                contentItem: Label {
+                                                    text: paceChip.text
+                                                    font.pixelSize: 10
+                                                    font.family: "monospace"
+                                                    font.weight: paceChip.isActive ? Font.DemiBold : Font.Normal
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                    color: paceChip.isActive ? theme.accentForeground : "#c4c4ce"
+                                                }
+                                                background: Rectangle {
+                                                    radius: Math.min(3, theme.radius)
+                                                    color: paceChip.isActive ? theme.accent : (paceChip.hovered ? "#252530" : "#1b1b24")
+                                                    border.color: paceChip.isActive ? theme.accent : "#2e2e3a"
+                                                    border.width: 1
+                                                }
+                                            }
+                                        }
 
-                                                RowLayout {
-                                                    id: clipChipRow
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 6
-                                                    anchors.rightMargin: 4
-                                                    spacing: 3
+                                        Item { Layout.fillWidth: true }
 
+                                        ComboBox {
+                                            id: stripSfxCombo
+                                            visible: backend.clipCount > 1
+                                            Layout.preferredWidth: 112
+                                            implicitHeight: 26
+                                            topPadding: 0
+                                            bottomPadding: 0
+                                            font.pixelSize: 10
+                                            enabled: !backend.exporting
+                                            Material.roundedScale: theme.radius
+                                            textRole: "label"
+                                            valueRole: "id"
+                                            model: {
+                                                var _ = translator.language
+                                                return [
+                                                    { id: "none", label: qsTr("No SFX") },
+                                                    { id: "whoosh", label: qsTr("Whoosh") },
+                                                    { id: "bass_drop", label: qsTr("Bass Drop") },
+                                                    { id: "flash_pop", label: qsTr("Flash Pop") },
+                                                    { id: "shutter", label: qsTr("Shutter") },
+                                                    { id: "riser", label: qsTr("Riser") }
+                                                ]
+                                            }
+                                            currentIndex: {
+                                                for (var i = 0; i < model.length; i++) {
+                                                    if (model[i].id === backend.transitionSfx)
+                                                        return i
+                                                }
+                                                return 0
+                                            }
+                                            onActivated: function(idx) {
+                                                if (idx >= 0 && idx < model.length)
+                                                    backend.transitionSfx = model[idx].id
+                                            }
+                                        }
+                                    }
+
+                                    // Row 3: Horizontally scrollable thumbnail filmstrip (handles 10-30+ photos cleanly)
+                                    ListView {
+                                        id: clipStripView
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 42
+                                        orientation: ListView.Horizontal
+                                        spacing: 5
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        model: backend.clips
+
+                                        delegate: Rectangle {
+                                            height: 40
+                                            width: Math.min(205, Math.max(122, clipChipRow.implicitWidth + 12))
+                                            radius: Math.min(4, theme.radius)
+                                            color: "#1a1a22"
+                                            border.color: modelData.isImage ? "#323242" : "#282834"
+                                            border.width: 1
+
+                                            RowLayout {
+                                                id: clipChipRow
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 5
+                                                anchors.rightMargin: 4
+                                                spacing: 5
+
+                                                Rectangle {
+                                                    width: 28
+                                                    height: 28
+                                                    radius: Math.min(3, theme.radius)
+                                                    color: "#111116"
+                                                    clip: true
+                                                    Image {
+                                                        anchors.fill: parent
+                                                        visible: modelData.isImage && modelData.thumbUrl.toString() !== ""
+                                                        source: modelData.isImage ? modelData.thumbUrl : ""
+                                                        fillMode: Image.PreserveAspectCrop
+                                                        sourceSize: Qt.size(56, 56)
+                                                        asynchronous: true
+                                                    }
                                                     Label {
-                                                        text: (index + 1) + "."
+                                                        anchors.centerIn: parent
+                                                        visible: !modelData.isImage
+                                                        text: String(index + 1)
                                                         font.pixelSize: 10
                                                         font.family: "monospace"
+                                                        font.weight: Font.Bold
                                                         color: theme.accent
                                                     }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 1
                                                     Label {
                                                         Layout.fillWidth: true
+                                                        Layout.maximumWidth: 92
                                                         text: modelData.name
                                                         font.pixelSize: 10
-                                                        color: "#d6d6de"
+                                                        color: "#e0e0e8"
                                                         elide: Text.ElideMiddle
                                                     }
+                                                    RowLayout {
+                                                        spacing: 2
+                                                        Label {
+                                                            text: {
+                                                                var _ = translator.language
+                                                                return modelData.duration.toLocaleString(Qt.locale(), 'f', 2) + "s"
+                                                            }
+                                                            font.pixelSize: 9
+                                                            font.family: "monospace"
+                                                            color: modelData.isImage ? theme.accent : "#8e8e98"
+                                                        }
+                                                        Button {
+                                                            text: "−"
+                                                            flat: true
+                                                            visible: modelData.isImage
+                                                            implicitWidth: 14
+                                                            implicitHeight: 14
+                                                            leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                                                            font.pixelSize: 10
+                                                            enabled: !backend.exporting && modelData.duration > 0.20
+                                                            onClicked: backend.setClipDuration(index, Math.max(0.15, modelData.duration - 0.25))
+                                                        }
+                                                        Button {
+                                                            text: "+"
+                                                            flat: true
+                                                            visible: modelData.isImage
+                                                            implicitWidth: 14
+                                                            implicitHeight: 14
+                                                            leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
+                                                            font.pixelSize: 10
+                                                            enabled: !backend.exporting && modelData.duration < 15.0
+                                                            onClicked: backend.setClipDuration(index, Math.min(15.0, modelData.duration + 0.25))
+                                                        }
+                                                    }
+                                                }
+
+                                                RowLayout {
+                                                    spacing: 0
                                                     Button {
                                                         text: "‹"
                                                         flat: true
                                                         visible: index > 0
-                                                        implicitWidth: 16
+                                                        implicitWidth: 15
                                                         implicitHeight: 20
-                                                        leftPadding: 0
-                                                        rightPadding: 0
-                                                        topPadding: 0
-                                                        bottomPadding: 0
+                                                        leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                                                         enabled: !backend.exporting
                                                         onClicked: backend.moveClip(index, index - 1)
                                                     }
@@ -1969,24 +2251,18 @@ ApplicationWindow {
                                                         text: "›"
                                                         flat: true
                                                         visible: index + 1 < backend.clipCount
-                                                        implicitWidth: 16
+                                                        implicitWidth: 15
                                                         implicitHeight: 20
-                                                        leftPadding: 0
-                                                        rightPadding: 0
-                                                        topPadding: 0
-                                                        bottomPadding: 0
+                                                        leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                                                         enabled: !backend.exporting
                                                         onClicked: backend.moveClip(index, index + 1)
                                                     }
                                                     Button {
                                                         text: "×"
                                                         flat: true
-                                                        implicitWidth: 16
+                                                        implicitWidth: 15
                                                         implicitHeight: 20
-                                                        leftPadding: 0
-                                                        rightPadding: 0
-                                                        topPadding: 0
-                                                        bottomPadding: 0
+                                                        leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                                                         enabled: !backend.exporting
                                                         onClicked: backend.removeClip(index)
                                                     }
@@ -3098,7 +3374,7 @@ ApplicationWindow {
 
                             Repeater {
                                 model: [
-                                    { k: "V", d: qsTr("Choose target video") },
+                                    { k: "V", d: qsTr("Choose target video or photos") },
                                     { k: "L", d: qsTr("Load latest video from Downloads") },
                                     { k: "A", d: qsTr("Choose audio or video source") },
                                     { k: "U", d: qsTr("Download video or audio from URL") },

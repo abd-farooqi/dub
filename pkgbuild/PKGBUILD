@@ -1,7 +1,7 @@
 pkgname=dub
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
-pkgdesc='Creator & power-user quick video editor and audio swapper with live preview, auto-ducking, jump-cut, multi-format export, and recipes'
+pkgdesc='Creator & power-user quick video editor, photo-to-edit montage maker, and audio swapper with beat-sync, viral transitions, SFX, and recipes'
 arch=('x86_64' 'aarch64')
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal' 'ffmpeg')

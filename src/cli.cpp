@@ -56,6 +56,18 @@ struct ParsedCliOptions {
     bool formatSet = false;
     QString transitionArg;
     bool transitionSet = false;
+    double transitionDur = 0.30;
+    bool transitionDurSet = false;
+    double photoDur = 1.5;
+    bool photoDurSet = false;
+    QString photoMotionArg;
+    bool photoMotionSet = false;
+    QString cutSfxArg;
+    bool cutSfxSet = false;
+    double sfxVol = 0.75;
+    bool sfxVolSet = false;
+    bool beatSync = false;
+    QStringList sfxHitSpecs;
     QString frameTimeArg;
     QStringList extraClips;
     QStringList fxLayerSpecs;
@@ -153,9 +165,17 @@ void printUsage(FILE *stream) {
         "    --bass -10..10           Bass EQ gain in dB\n"
         "    --treble -10..10         Treble EQ gain in dB\n"
         "    --isolate-vocals         AI vocal isolation (demucs / audio-separator)\n"
-        "  Video edits:\n"
-        "    --clip FILE              Append extra clip to stitch (repeatable)\n"
-        "    --transition cut|crossfade\n"
+        "  Video edits & Photo Montages:\n"
+        "    --clip FILE              Append extra clip or photo to stitch (repeatable)\n"
+        "    --photo-dur 0.15..15     Duration per photo in seconds (default 1.5)\n"
+        "    --beat-sync              Auto-sync photo durations to audio beats\n"
+        "    --transition cut|crossfade|flash|fadeblack|zoom|whip_left|whip_right|glitch\n"
+        "    --transition-dur 0.15..0.6  Transition duration in seconds (default 0.3)\n"
+        "    --photo-motion none|ken_burns|zoom_punch|alternating_pan\n"
+        "    --cut-sfx none|whoosh|bass_drop|flash_pop|shutter|riser|FILE\n"
+        "                             Sound effect mixed on every clip/photo transition\n"
+        "    --sfx-vol 0..1           SFX volume (default 0.75)\n"
+        "    --sfx-hit SPEC           Timed SFX hit (repeatable), e.g. type=bass_drop:at=1.5:vol=0.9 or whoosh@1.5\n"
         "    --trim-start TIME        Trim video start\n"
         "    --trim-end TIME          Trim video end\n"
         "    --remove-silence         Detect & jump-cut silent pauses\n"
@@ -221,7 +241,14 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
         else if (a == "--trim-start") { o.trimStartArg = nextVal(); }
         else if (a == "--trim-end") { o.trimEndArg = nextVal(); }
         else if (a == "--clip") { o.extraClips << nextVal(); }
+        else if (a == "--photo-dur") { o.photoDur = nextVal().toDouble(); o.photoDurSet = true; }
+        else if (a == "--beat-sync") { o.beatSync = true; }
         else if (a == "--transition") { o.transitionArg = nextVal(); o.transitionSet = true; }
+        else if (a == "--transition-dur") { o.transitionDur = nextVal().toDouble(); o.transitionDurSet = true; }
+        else if (a == "--photo-motion") { o.photoMotionArg = nextVal(); o.photoMotionSet = true; }
+        else if (a == "--cut-sfx") { o.cutSfxArg = nextVal(); o.cutSfxSet = true; }
+        else if (a == "--sfx-vol") { o.sfxVol = nextVal().toDouble(); o.sfxVolSet = true; }
+        else if (a == "--sfx-hit") { o.sfxHitSpecs << nextVal(); }
         else if (a == "--speed") { o.speed = nextVal().toDouble(); o.speedSet = true; }
         else if (a == "--smooth") { o.smoothArg = nextVal(); o.smoothSet = true; }
         else if (a == "--ramp-start") { o.rampStartArg = nextVal(); }
@@ -291,6 +318,9 @@ ParsedCliOptions parseOptions(const QStringList &args, int startIndex) {
 bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &videoArg,
                                  const QString &audioArg, Backend &backend,
                                  const EditRecipes &recipes, QString *errorOut) {
+    if (o.photoDurSet)
+        backend.setDefaultPhotoDuration(o.photoDur);
+
     if (videoArg == "latest") {
         backend.loadLatestDownload();
         if (!backend.hasVideo()) {
@@ -308,8 +338,6 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
             return false;
         }
     }
-    if (o.transitionSet)
-        backend.setClipTransition(o.transitionArg);
 
     if (!audioArg.isEmpty() && !backend.setAudioPath(audioArg)) {
         if (errorOut) *errorOut = backend.errorText();
@@ -324,6 +352,28 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
         }
     }
 
+    if (o.photoDurSet)
+        backend.applyUniformPhotoDuration(o.photoDur);
+    if (o.transitionSet)
+        backend.setClipTransition(o.transitionArg);
+    if (o.transitionDurSet)
+        backend.setTransitionDuration(o.transitionDur);
+    if (o.photoMotionSet)
+        backend.setPhotoMotion(o.photoMotionArg);
+    if (o.sfxVolSet)
+        backend.setSfxVolume(o.sfxVol);
+    if (o.cutSfxSet) {
+        const QString sfxVal = o.cutSfxArg.trimmed();
+        if (Backend::isValidSfxType(sfxVal) && sfxVal != "custom") {
+            backend.setTransitionSfx(sfxVal);
+        } else if (QFileInfo::exists(sfxVal)) {
+            backend.setTransitionSfxPath(sfxVal);
+        } else {
+            if (errorOut) *errorOut = QString("Invalid --cut-sfx value or missing file: %1").arg(sfxVal);
+            return false;
+        }
+    }
+
     if (o.origVolSet)
         backend.setOriginalVolume(o.origVol);
     else if (audioArg.isEmpty())
@@ -334,6 +384,60 @@ bool applyParsedOptionsToBackend(const ParsedCliOptions &o, const QString &video
     if (!o.startArg.isEmpty()) {
         if (!backend.setAudioStartFromText(o.startArg)) {
             if (errorOut) *errorOut = QString("Invalid start time: %1").arg(o.startArg);
+            return false;
+        }
+    }
+
+    if (o.beatSync) {
+        QString beatErr;
+        if (!backend.syncClipsToBeatsSync(&beatErr)) {
+            if (errorOut) *errorOut = beatErr.isEmpty() ? QString("Beat sync failed.") : beatErr;
+            return false;
+        }
+    }
+
+    for (const QString &spec : o.sfxHitSpecs) {
+        QString type = "whoosh";
+        double atSec = 0.0;
+        double vol = backend.sfxVolume();
+        QString customFile;
+        bool okAt = false;
+
+        if (spec.contains('@') && !spec.contains('=')) {
+            const int atIdx = spec.indexOf('@');
+            type = spec.left(atIdx).trimmed().toLower();
+            atSec = Backend::parseTime(spec.mid(atIdx + 1).trimmed(), &okAt);
+        } else {
+            const QStringList tokens = spec.split(QChar(':'), Qt::SkipEmptyParts);
+            for (const QString &tok : tokens) {
+                const int eq = tok.indexOf('=');
+                if (eq <= 0)
+                    continue;
+                const QString k = tok.left(eq).trimmed().toLower();
+                const QString v = tok.mid(eq + 1).trimmed();
+                if (k == "type" || k == "sfx") {
+                    type = v.toLower();
+                } else if (k == "at" || k == "t" || k == "time") {
+                    atSec = Backend::parseTime(v, &okAt);
+                } else if (k == "vol" || k == "volume") {
+                    vol = v.toDouble();
+                } else if (k == "file" || k == "path") {
+                    customFile = v;
+                    type = "custom";
+                }
+            }
+        }
+
+        if (!okAt) {
+            if (errorOut) *errorOut = QString("Invalid --sfx-hit timestamp: %1").arg(spec);
+            return false;
+        }
+        if (!Backend::isValidSfxType(type) || type == "none") {
+            if (errorOut) *errorOut = QString("Invalid --sfx-hit type: %1").arg(type);
+            return false;
+        }
+        if (backend.addSfxHit(type, atSec, vol, customFile).isEmpty()) {
+            if (errorOut) *errorOut = backend.errorText();
             return false;
         }
     }

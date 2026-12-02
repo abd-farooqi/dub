@@ -16,6 +16,7 @@ struct MediaProbe {
     bool ok = false;
     bool hasVideo = false;
     bool hasAudio = false;
+    bool isImage = false;
     double duration = 0.0;
     int width = 0;
     int height = 0;
@@ -61,9 +62,29 @@ struct ClipItem {
     int width = 0;
     int height = 0;
     bool hasAudio = false;
+    bool isImage = false;
+    QUrl thumbUrl;
+};
+
+struct SfxHit {
+    QString id;
+    QString type = "whoosh"; // "whoosh", "bass_drop", "flash_pop", "shutter", "riser", "custom"
+    double timestamp = 0.0;
+    double volume = 0.8;
+    QString customPath;
 };
 
 struct EditSnapshot {
+    QList<ClipItem> clips;
+    QString clipTransition = "cut";
+    double transitionDuration = 0.30;
+    QString photoMotion = "none";
+    double defaultPhotoDuration = 1.5;
+    QString transitionSfx = "none";
+    QString transitionSfxPath;
+    double sfxVolume = 0.75;
+    QList<SfxHit> sfxHits;
+
     QList<MaskBox> masks;
     QList<EffectLayer> effectLayers;
     double videoTrimStart = 0.0;
@@ -143,7 +164,14 @@ struct ExportOptions {
     QStringList clipPaths;
     QList<double> clipDurations;
     QList<bool> clipHasAudio;
-    QString clipTransition = "cut"; // "cut", "crossfade"
+    QList<bool> clipIsImage;
+    QString clipTransition = "cut"; // "cut", "crossfade", "flash", "fadeblack", "zoom", "whip_left", "whip_right", "glitch"
+    double transitionDuration = 0.30;
+    QString photoMotion = "none";   // "none", "ken_burns", "zoom_punch", "alternating_pan"
+    QString transitionSfx = "none"; // "none", "whoosh", "bass_drop", "flash_pop", "shutter", "riser", "custom"
+    QString transitionSfxPath;
+    double sfxVolume = 0.75;
+    QList<SfxHit> sfxHits;
 
     QString audioPath;
     QString tempOutputPath;
@@ -258,11 +286,24 @@ class Backend : public QObject {
     Q_PROPERTY(QUrl videoThumbUrl READ videoThumbUrl NOTIFY stateChanged)
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY stateChanged)
 
-    // Multi-clip joiner
+    // Multi-clip & Photo Montage sequence
     Q_PROPERTY(QVariantList clips READ clips NOTIFY clipsChanged)
     Q_PROPERTY(QStringList clipPaths READ clipPaths NOTIFY clipsChanged)
     Q_PROPERTY(int clipCount READ clipCount NOTIFY clipsChanged)
+    Q_PROPERTY(bool hasPhotos READ hasPhotos NOTIFY clipsChanged)
+    Q_PROPERTY(bool firstClipIsImage READ firstClipIsImage NOTIFY clipsChanged)
+    Q_PROPERTY(int photoCount READ photoCount NOTIFY clipsChanged)
+    Q_PROPERTY(double defaultPhotoDuration READ defaultPhotoDuration WRITE setDefaultPhotoDuration NOTIFY stateChanged)
     Q_PROPERTY(QString clipTransition READ clipTransition WRITE setClipTransition NOTIFY stateChanged)
+    Q_PROPERTY(double transitionDuration READ transitionDuration WRITE setTransitionDuration NOTIFY stateChanged)
+    Q_PROPERTY(QString photoMotion READ photoMotion WRITE setPhotoMotion NOTIFY stateChanged)
+    Q_PROPERTY(QString transitionSfx READ transitionSfx WRITE setTransitionSfx NOTIFY stateChanged)
+    Q_PROPERTY(QString transitionSfxPath READ transitionSfxPath WRITE setTransitionSfxPath NOTIFY stateChanged)
+    Q_PROPERTY(QString transitionSfxName READ transitionSfxName NOTIFY stateChanged)
+    Q_PROPERTY(double sfxVolume READ sfxVolume WRITE setSfxVolume NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList sfxHits READ sfxHits NOTIFY sfxHitsChanged)
+    Q_PROPERTY(QVariantList beatTimestamps READ beatTimestamps NOTIFY beatsChanged)
+    Q_PROPERTY(bool detectingBeats READ detectingBeats NOTIFY beatsChanged)
 
     Q_PROPERTY(double videoTrimStart READ videoTrimStart WRITE setVideoTrimStart NOTIFY trimChanged)
     Q_PROPERTY(double videoTrimEnd READ videoTrimEnd WRITE setVideoTrimEnd NOTIFY trimChanged)
@@ -421,16 +462,49 @@ public:
     QUrl videoThumbUrl() const { return m_videoThumbUrl; }
     bool hasVideo() const { return !m_videoPath.isEmpty(); }
 
-    // Multi-clip joiner
+    // Multi-clip & Photo Montage sequence
     QVariantList clips() const;
     QStringList clipPaths() const;
     int clipCount() const { return m_clips.size(); }
+    bool hasPhotos() const;
+    bool firstClipIsImage() const { return !m_clips.isEmpty() && m_clips.first().isImage; }
+    int photoCount() const;
+    double defaultPhotoDuration() const { return m_defaultPhotoDuration; }
+    void setDefaultPhotoDuration(double seconds);
     QString clipTransition() const { return m_clipTransition; }
     void setClipTransition(const QString &transition);
+    double transitionDuration() const { return m_transitionDuration; }
+    void setTransitionDuration(double seconds);
+    QString photoMotion() const { return m_photoMotion; }
+    void setPhotoMotion(const QString &motion);
+    QString transitionSfx() const { return m_transitionSfx; }
+    void setTransitionSfx(const QString &sfx);
+    QString transitionSfxPath() const { return m_transitionSfxPath; }
+    void setTransitionSfxPath(const QString &pathOrUrl);
+    QString transitionSfxName() const;
+    double sfxVolume() const { return m_sfxVolume; }
+    void setSfxVolume(double volume);
+    QVariantList sfxHits() const;
+    QVariantList beatTimestamps() const;
+    bool detectingBeats() const { return m_detectingBeats; }
+
+    Q_INVOKABLE void pickPhotos();
     Q_INVOKABLE void pickAdditionalClip();
+    Q_INVOKABLE bool setMediaPaths(const QStringList &pathsOrUrls);
+    Q_INVOKABLE bool addClips(const QStringList &pathsOrUrls);
     Q_INVOKABLE bool addClip(const QString &pathOrUrl);
+    Q_INVOKABLE void setClipDuration(int index, double seconds);
+    Q_INVOKABLE void applyUniformPhotoDuration(double seconds);
     Q_INVOKABLE void removeClip(int index);
     Q_INVOKABLE void moveClip(int fromIndex, int toIndex);
+    Q_INVOKABLE void pickTransitionSfx();
+    Q_INVOKABLE void clearTransitionSfx();
+    Q_INVOKABLE QString addSfxHit(const QString &type, double timestampSec, double volume = 0.8,
+                                  const QString &customPath = {});
+    Q_INVOKABLE void removeSfxHit(const QString &id);
+    Q_INVOKABLE void clearSfxHits();
+    Q_INVOKABLE void syncClipsToBeats();
+    bool syncClipsToBeatsSync(QString *errorOut = nullptr);
 
     double videoTrimStart() const { return m_videoTrimStart; }
     void setVideoTrimStart(double seconds);
@@ -708,6 +782,15 @@ public:
     static MediaProbe probeFile(const QString &ffprobeBin, const QString &path);
     static MaskBox clampMaskToVideo(const MaskBox &box, int videoWidth, int videoHeight);
     static EffectLayer clampEffectLayerToVideo(const EffectLayer &layer, int videoWidth, int videoHeight);
+    static bool isImagePath(const QString &path);
+    static bool isValidTransition(const QString &transition);
+    static bool isValidPhotoMotion(const QString &motion);
+    static bool isValidSfxType(const QString &type);
+    static QString xfadeNameForTransition(const QString &transition);
+    static void computePhotoCanvasSize(int firstW, int firstH, int *outW, int *outH);
+    static QList<double> detectBeatsFromPcm(const QByteArray &pcm16, int sampleRate,
+                                            double minIntervalSec = 0.28, double maxDurationSec = 60.0);
+    static QList<double> computeTransitionTimestamps(const ExportOptions &opts);
     static bool isValidLayerEffect(const QString &effect);
 
     static bool parseFfmpegProgressLine(const QString &line, qint64 *outTimeUsOut, bool *endedOut = nullptr);
@@ -756,6 +839,8 @@ signals:
     void effectLayersChanged();
     void historyChanged();
     void clipsChanged();
+    void sfxHitsChanged();
+    void beatsChanged();
     void silenceChanged();
     void progressChanged();
     void previewCacheChanged();
@@ -806,6 +891,8 @@ private:
     void handlePreviewProgressOutput();
     void invalidateSilenceAnalysis();
     void recalcClipsMetadata(bool resetTrim);
+    void applyDetectedBeats(const QList<double> &beats);
+    QStringList buildBeatDetectArgs() const;
     EditSnapshot captureSnapshot() const;
     void restoreSnapshot(const EditSnapshot &snap);
     void recordUndoSnapshot(const QString &coalesceTag = {});
@@ -838,6 +925,16 @@ private:
     QString m_videoPath;
     QList<ClipItem> m_clips;
     QString m_clipTransition = "cut";
+    double m_transitionDuration = 0.30;
+    QString m_photoMotion = "none";
+    double m_defaultPhotoDuration = 1.5;
+    QString m_transitionSfx = "none";
+    QString m_transitionSfxPath;
+    double m_sfxVolume = 0.75;
+    QList<SfxHit> m_sfxHits;
+    QList<double> m_beatTimestamps;
+    bool m_detectingBeats = false;
+    QProcess m_beatProcess;
     double m_videoDuration = 0.0;
     int m_videoWidth = 0;
     int m_videoHeight = 0;
